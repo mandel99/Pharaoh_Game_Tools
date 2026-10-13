@@ -11,6 +11,7 @@ namespace PharaohGameTools.Core
     {
         public string SourcePath { get; set; }
         public string DisplayName => Path.GetFileName(SourcePath);
+        public int OffsetTableSize { get; set; }
         public bool HasPendingChanges { get; set; }
         public List<PakEntry> Entries { get; } = new List<PakEntry>();
     }
@@ -74,8 +75,19 @@ namespace PharaohGameTools.Core
         public static PakContainer Load(string path)
         {
             var bytes = File.ReadAllBytes(path);
+            if (bytes.Length < 4)
+            {
+                throw new InvalidDataException("PAK file does not contain an offset table.");
+            }
+
+            var offsetTableSize = BitConverter.ToInt32(bytes, 0);
+            if (offsetTableSize < 4 || offsetTableSize > bytes.Length || offsetTableSize % 4 != 0)
+            {
+                throw new InvalidDataException("PAK file contains an invalid offset-table size.");
+            }
+
             var offsets = new List<int>();
-            for (var position = 0; position + 4 <= bytes.Length; position += 4)
+            for (var position = 0; position < offsetTableSize; position += 4)
             {
                 var offset = BitConverter.ToInt32(bytes, position);
                 if (offset == 0)
@@ -93,7 +105,8 @@ namespace PharaohGameTools.Core
 
             var container = new PakContainer
             {
-                SourcePath = path
+                SourcePath = path,
+                OffsetTableSize = offsetTableSize
             };
             var campaignSupport = TryLoadCampaignSupport(Path.GetDirectoryName(path));
 
@@ -141,6 +154,7 @@ namespace PharaohGameTools.Core
             var clone = new PakContainer
             {
                 SourcePath = source.SourcePath,
+                OffsetTableSize = source.OffsetTableSize,
                 HasPendingChanges = source.HasPendingChanges
             };
 
@@ -201,7 +215,8 @@ namespace PharaohGameTools.Core
             }
 
             var entries = container.Entries.OrderBy(x => x.Index).ToList();
-            var headerSize = (entries.Count + 1) * 4;
+            var minimumTableSize = (entries.Count + 1) * 4;
+            var headerSize = Math.Max(container.OffsetTableSize, minimumTableSize);
             var offsets = new int[entries.Count];
             var currentOffset = headerSize;
             for (var i = 0; i < entries.Count; i++)
@@ -227,6 +242,7 @@ namespace PharaohGameTools.Core
 
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
             File.WriteAllBytes(outputPath, output);
+            container.OffsetTableSize = headerSize;
             container.HasPendingChanges = false;
         }
 
