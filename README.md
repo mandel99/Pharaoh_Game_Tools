@@ -30,23 +30,29 @@ The builds are self-contained, so the target machine does not need .NET. An Acti
 
 ## Screenshots
 
-These screenshots come from the earlier WinUI version. The Avalonia UI uses the same layout.
-
 ### SG3 Tool
 
-![SG3 Tool](docs/screenshots/sg3-tool.png)
+The Senet House from `Pharaoh_General.sg3`. The preview plays the building's animation over its base sprite.
+
+![SG3 Tool with the file list, the image records of Pharaoh_General.sg3 and an animated preview of the Senet House](docs/screenshots/sg3-tool.png)
 
 ### Text Tool
 
-![Text Tool](docs/screenshots/text-tool.png)
+`Pharaoh_Text.eng` opened as editable text.
+
+![Text Tool with Pharaoh_Text.eng loaded in the editor](docs/screenshots/text-tool.png)
 
 ### PAK Tool
 
-![PAK Tool](docs/screenshots/pak-tool.png)
+The missions stored in `mission1.pak`, with one entry selected.
+
+![PAK Tool listing the 53 missions of mission1.pak](docs/screenshots/pak-tool.png)
 
 ### Bik Player
 
-![Bik Player](docs/screenshots/bik-player.png)
+A video opened from a folder of BIK files. The other videos in the folder are shown as previews below it.
+
+![Bik Player showing a frame of middle_kingdom_big.bik above the folder previews](docs/screenshots/bik-player.png)
 
 ## Project layout
 
