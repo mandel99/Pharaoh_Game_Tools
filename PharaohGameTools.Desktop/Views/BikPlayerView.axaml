@@ -1,0 +1,104 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:infra="using:PharaohGameTools.Desktop.Infrastructure"
+    xmlns:views="using:PharaohGameTools.Desktop.Views"
+    x:Class="PharaohGameTools.Desktop.Views.BikPlayerView">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <StackPanel Spacing="2">
+            <TextBlock Classes="title" Text="Bik Player" />
+            <TextBlock Classes="subtitle" Text="Desktop player for Pharaoh BIK videos with playback, audio, and direct AVI or MP4 export." />
+        </StackPanel>
+
+        <Border Grid.Row="1" Classes="card" Margin="{StaticResource SectionMargin}">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="OpenButton" Content="Open BIK..." Click="OpenButton_Click" />
+                        <Button x:Name="OpenFolderButton" Content="Open Folder..." Click="OpenFolderButton_Click" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="ExportAviButton" Content="Export AVI..." IsEnabled="False" Click="ExportAviButton_Click" />
+                        <Button x:Name="ExportMp4Button" Content="Export MP4..." IsEnabled="False" Click="ExportMp4Button_Click" />
+                    </StackPanel>
+                </Grid>
+                <infra:StatusBanner x:Name="StatusBanner" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Background="#FF080A0E" BorderBrush="#FF262D38" BorderThickness="1" CornerRadius="{StaticResource CardCornerRadius}" ClipToBounds="True">
+            <Grid RowDefinitions="*,Auto,Auto">
+                <Grid MinHeight="200" Background="Black">
+                    <Image x:Name="PreviewImage" Stretch="Uniform" />
+                    <TextBlock
+                        x:Name="OverlayTextBlock"
+                        MaxWidth="520"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontSize="18"
+                        Foreground="#FFE1E7EF"
+                        Opacity="0.85"
+                        Text="Open a BIK video to preview and play it here."
+                        TextAlignment="Center"
+                        TextWrapping="Wrap" />
+                </Grid>
+
+                <Border Grid.Row="1" Padding="{StaticResource CardPadding}" Background="#FF0F131A">
+                    <StackPanel Spacing="6">
+                        <Slider x:Name="TimelineSlider" Minimum="0" Maximum="1" Value="0" IsEnabled="False" Cursor="Hand" />
+                        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" >
+                            <Button x:Name="PlayPauseButton" MinWidth="96" Content="Play" IsEnabled="False" Click="PlayPauseButton_Click" />
+                            <Button x:Name="StopButton" Grid.Column="1" Margin="6,0,0,0" MinWidth="72" Content="Stop" IsEnabled="False" Click="StopButton_Click" />
+                            <TextBlock x:Name="PositionTextBlock" Grid.Column="2" Margin="12,0" VerticalAlignment="Center" Foreground="#FFE1E7EF" Classes="mono" Text="00:00" />
+                            <TextBlock x:Name="InfoTextBlock" Grid.Column="3" VerticalAlignment="Center" Foreground="#FFD2D8E0" Opacity="0.92" Text="No BIK file loaded." TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="DurationTextBlock" Grid.Column="4" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#FF9BA7B8" Classes="mono" Text="00:00" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="ThumbnailBrowserBorder" Grid.Row="2" Padding="{StaticResource CardPadding}" Background="#FF11161E" IsVisible="False">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="ThumbnailHeaderTextBlock" Text="Folder previews" Foreground="#FFD2D8E0" FontWeight="SemiBold" />
+                        <ListBox
+                            x:Name="ThumbnailListBox"
+                            Background="Transparent"
+                            SelectionMode="Single"
+                            Cursor="Hand"
+                            ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                            ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                            SelectionChanged="ThumbnailListBox_SelectionChanged">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.Styles>
+                                <Style Selector="ListBoxItem">
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="Margin" Value="0,0,6,6" />
+                                </Style>
+                            </ListBox.Styles>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="views:BikThumbnailItem">
+                                    <Border Width="164" Padding="6" Background="#FF1A2028" BorderBrush="#334C5D72" BorderThickness="1" CornerRadius="{StaticResource CardCornerRadius}" ToolTip.Tip="{Binding FilePath}">
+                                        <StackPanel Spacing="4">
+                                            <Border Height="92" Background="#FF07090D" CornerRadius="6" ClipToBounds="True">
+                                                <Grid>
+                                                    <Image Stretch="Uniform" Source="{Binding PreviewImage}" />
+                                                    <ProgressBar Width="96" IsIndeterminate="True" IsVisible="{Binding IsLoading}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding OverlayText}" IsVisible="{Binding OverlayVisible}" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#FFD2D8E0" Opacity="0.75" TextWrapping="Wrap" TextAlignment="Center" />
+                                                </Grid>
+                                            </Border>
+                                            <TextBlock Text="{Binding DisplayName}" Foreground="#FFF2F6FA" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding SummaryText}" Foreground="#FF9BA7B8" Opacity="0.9" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,54 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:infra="using:PharaohGameTools.Desktop.Infrastructure"
+    x:Class="PharaohGameTools.Desktop.Views.TextToolView">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <StackPanel Spacing="2">
+            <TextBlock Classes="title" Text="Text Tool" />
+            <TextBlock Classes="subtitle" Text="Open, inspect, edit, and save Pharaoh TXT / ENG resources." />
+        </StackPanel>
+
+        <Border Grid.Row="1" Classes="card" Margin="{StaticResource SectionMargin}">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <WrapPanel ItemSpacing="6" LineSpacing="6">
+                        <Button x:Name="OpenButton" Content="Open TXT / ENG..." Click="OpenButton_Click" />
+                        <Button x:Name="SaveTxtButton" Content="Save TXT..." IsEnabled="False" Click="SaveTxtButton_Click" />
+                        <Button x:Name="SaveEngButton" Content="Save ENG..." IsEnabled="False" Click="SaveEngButton_Click" />
+                    </WrapPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Encoding" />
+                        <ComboBox x:Name="EncodingComboBox" Width="280" SelectedIndex="0" SelectionChanged="EncodingComboBox_SelectionChanged">
+                            <ComboBoxItem Content="Auto (Windows-1252)" />
+                            <ComboBoxItem Content="Windows-1252 - Default" />
+                            <ComboBoxItem Content="Windows-1250 - Eastern European" />
+                            <ComboBoxItem Content="Windows-1251 - Cyrillic" />
+                            <ComboBoxItem Content="Windows-1253 - Greek" />
+                            <ComboBoxItem Content="Windows-949 - Korean" />
+                            <ComboBoxItem Content="Windows-932 - Japanese" />
+                            <ComboBoxItem Content="Traditional Chinese (C3)" />
+                            <ComboBoxItem Content="Simplified Chinese (C3)" />
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+                <infra:StatusBanner x:Name="StatusBanner" />
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Classes="panel">
+            <TextBox
+                x:Name="EditorTextBox"
+                AcceptsReturn="True"
+                AcceptsTab="True"
+                IsEnabled="False"
+                TextWrapping="Wrap"
+                Background="Transparent"
+                BorderThickness="0"
+                Padding="{StaticResource CardPadding}"
+                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                TextChanged="EditorTextBox_TextChanged" />
+        </Border>
+    </Grid>
+</UserControl>

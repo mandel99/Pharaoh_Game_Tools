@@ -1,0 +1,59 @@
+<Window
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:views="using:PharaohGameTools.Desktop.Views"
+    x:Class="PharaohGameTools.Desktop.MainWindow"
+    Title="Pharaoh Game Tools"
+    Icon="/Assets/AppIcon.ico"
+    Width="1180"
+    Height="760"
+    MinWidth="900"
+    MinHeight="600"
+    WindowStartupLocation="CenterScreen">
+    <DockPanel>
+        <Menu x:Name="MainMenu" DockPanel.Dock="Top" Padding="4,2">
+            <MenuItem Header="_File">
+                <MenuItem x:Name="MenuOpenFileItem" Header="_Open File..." InputGesture="Ctrl+O" HotKey="Ctrl+O" Click="OpenFileMenuItem_Click" />
+                <MenuItem x:Name="MenuSaveFileItem" Header="_Save File..." InputGesture="Ctrl+S" HotKey="Ctrl+S" Click="SaveFileMenuItem_Click" />
+                <MenuItem x:Name="MenuSaveAllItem" Header="Save _All..." InputGesture="Ctrl+Shift+S" HotKey="Ctrl+Shift+S" Click="SaveAllMenuItem_Click" />
+                <Separator />
+                <MenuItem x:Name="MenuBatchExportItem" Header="Batch _Export" Click="BatchExportMenuItem_Click" />
+                <MenuItem x:Name="MenuBatchImportItem" Header="Batch _Import" Click="BatchImportMenuItem_Click" />
+                <Separator />
+                <MenuItem Header="E_xit" Click="ExitMenuItem_Click" />
+            </MenuItem>
+            <MenuItem Header="_View">
+                <MenuItem x:Name="MenuHideSystemItemsItem" Header="Hide system items" ToggleType="CheckBox" IsChecked="True" Click="HideSystemItemsMenuItem_Click" />
+            </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="Sg3/555 Tool Help" Click="SgToolHelpMenuItem_Click" />
+                <MenuItem Header="Text Tool Help" Click="TextToolHelpMenuItem_Click" />
+                <MenuItem Header="PAK Tool Help" Click="PakToolHelpMenuItem_Click" />
+                <MenuItem Header="Bik Player Help" Click="BikToolHelpMenuItem_Click" />
+            </MenuItem>
+        </Menu>
+
+        <TabControl x:Name="ToolTabs" Margin="8,0,8,8" SelectionChanged="ToolTabs_SelectionChanged">
+            <TabItem Header="SG3 Tool">
+                <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
+                    <views:SgToolView x:Name="SgToolViewHost" />
+                </Border>
+            </TabItem>
+            <TabItem Header="Text Tool">
+                <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
+                    <views:TextToolView x:Name="TextToolViewHost" />
+                </Border>
+            </TabItem>
+            <TabItem Header="PAK Tool">
+                <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
+                    <views:PakToolView x:Name="PakToolViewHost" />
+                </Border>
+            </TabItem>
+            <TabItem Header="Bik Player">
+                <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
+                    <views:BikPlayerView x:Name="BikPlayerViewHost" />
+                </Border>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

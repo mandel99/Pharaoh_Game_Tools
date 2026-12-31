@@ -1,0 +1,143 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:infra="using:PharaohGameTools.Desktop.Infrastructure"
+    xmlns:views="using:PharaohGameTools.Desktop.Views"
+    x:Class="PharaohGameTools.Desktop.Views.SgToolView">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <StackPanel Spacing="2">
+            <TextBlock Classes="title" Text="SG3 Tool" />
+            <TextBlock Classes="subtitle" Text="Browse SG3 archives, inspect image records, preview sprites, animate matching sequences, replace images, and save rebuilt SG3 data." />
+        </StackPanel>
+
+        <Border Grid.Row="1" Classes="card" Margin="{StaticResource SectionMargin}">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
+                        <Button x:Name="OpenButton" Content="Open SG3..." Click="OpenButton_Click" />
+                        <Button x:Name="SaveButton" Content="Save File..." IsEnabled="False" Click="SaveButton_Click" />
+                        <Button x:Name="SaveAllButton" Content="Save All..." IsEnabled="False" Click="SaveAllButton_Click" />
+                        <Button x:Name="BatchExportButton" Content="Batch Export..." Click="BatchExportButton_Click" />
+                        <Button x:Name="BatchImportButton" Content="Batch Import..." Click="BatchImportButton_Click" />
+                    </WrapPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <CheckBox x:Name="HideSystemItemsCheckBox" Content="Hide system items" IsChecked="True" IsCheckedChanged="HideSystemItemsCheckBox_Changed" />
+                        <CheckBox x:Name="AnimatePreviewCheckBox" Content="Animate sequence" IsChecked="True" IsEnabled="False" IsCheckedChanged="AnimatePreviewCheckBox_Changed" />
+                    </StackPanel>
+                </Grid>
+                <infra:StatusBanner x:Name="StatusBanner" />
+            </StackPanel>
+        </Border>
+
+        <Grid x:Name="PanelsGrid" Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.1*" MinWidth="200" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.9*" MinWidth="320" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.25*" MinWidth="260" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Classes="panel">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Classes="listheader" ColumnDefinitions="2*,0.9*,1.1*">
+                        <TextBlock x:Name="ArchiveDisplayNameSortButton" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Available Files" Tag="Archive:DisplayName" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ArchiveTypeSortButton" Grid.Column="1" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Type" Tag="Archive:Type" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ArchiveStateSortButton" Grid.Column="2" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="State" Tag="Archive:State" Tapped="SortHeader_Tapped" />
+                    </Grid>
+                    <ListBox x:Name="ArchivesListBox" Grid.Row="1" Classes="data" SelectionMode="Single" SelectionChanged="ArchivesListBox_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="views:SgArchiveRow">
+                                <Grid ColumnDefinitions="2*,0.9*,1.1*" Margin="0,6">
+                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding TypeText}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding StateText}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="1" ResizeDirection="Columns" DragCompleted="Splitter_DragCompleted" />
+
+            <Border Grid.Column="2" Classes="panel">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Classes="listheader" ColumnDefinitions="0.8*,1.5*,1.2*,1.2*,0.8*,1*,1.2*,0.8*">
+                        <TextBlock x:Name="ImageIdSortButton" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="ID" Tag="Image:Id" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageNameSortButton" Grid.Column="1" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Name" Tag="Image:Name" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageGroupSortButton" Grid.Column="2" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Group" Tag="Image:Group" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageSubgroupSortButton" Grid.Column="3" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Subgroup" Tag="Image:Subgroup" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageTypeSortButton" Grid.Column="4" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Type" Tag="Image:Type" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageSizeSortButton" Grid.Column="5" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Size" Tag="Image:Size" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageSourceSortButton" Grid.Column="6" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Source" Tag="Image:Source" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="ImageMirrorSortButton" Grid.Column="7" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Mirror" Tag="Image:Mirror" Tapped="SortHeader_Tapped" />
+                    </Grid>
+                    <ListBox x:Name="ImagesListBox" Grid.Row="1" Classes="data" SelectionMode="Single" SelectionChanged="ImagesListBox_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="views:SgImageRow">
+                                <Grid ColumnDefinitions="0.8*,1.5*,1.2*,1.2*,0.8*,1*,1.2*,0.8*" Margin="0,6">
+                                    <TextBlock Classes="mono" Text="{Binding DisplayIdText}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding GroupName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{Binding SubgroupName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="4" Text="{Binding TypeText}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="5" Text="{Binding SizeText}" />
+                                    <TextBlock Grid.Column="6" Text="{Binding Source555Name}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="7" Text="{Binding MirrorText}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="3" ResizeDirection="Columns" DragCompleted="Splitter_DragCompleted" />
+
+            <Border Grid.Column="4" Classes="panel" Padding="{StaticResource CardPadding}">
+                <Grid x:Name="PreviewDetailsGrid">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="1.6*" MinHeight="160" />
+                        <RowDefinition Height="8" />
+                        <RowDefinition Height="0.9*" MinHeight="140" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock x:Name="PackageInfoTextBlock" Text="Package:" FontWeight="SemiBold" TextWrapping="Wrap" />
+
+                    <Border Grid.Row="1" Margin="0,8,0,0" CornerRadius="{StaticResource CardCornerRadius}" ClipToBounds="True" Background="#FF14181E">
+                        <Grid>
+                            <ScrollViewer x:Name="PreviewScrollViewer" SizeChanged="PreviewScrollViewer_SizeChanged" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
+                                <Image x:Name="PreviewImage" Margin="8" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapInterpolationMode="None" />
+                            </ScrollViewer>
+                            <TextBlock x:Name="OverlayTextBlock" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.75" Text="Select an image to preview" />
+                        </Grid>
+                    </Border>
+
+                    <GridSplitter Grid.Row="2" ResizeDirection="Rows" DragCompleted="Splitter_DragCompleted" />
+
+                    <Grid Grid.Row="3" RowDefinitions="Auto,*">
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                            <WrapPanel ItemSpacing="6" LineSpacing="6">
+                                <Button x:Name="SaveImageButton" Content="Save Image..." IsEnabled="False" Click="SaveImageButton_Click" />
+                                <Button x:Name="ReplaceImageButton" Content="Replace Image..." IsEnabled="False" Click="ReplaceImageButton_Click" />
+                            </WrapPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                                <TextBlock Text="Zoom" VerticalAlignment="Center" Opacity="0.75" />
+                                <ComboBox x:Name="ZoomComboBox" SelectedIndex="0" MinWidth="76" SelectionChanged="ZoomComboBox_SelectionChanged" ToolTip.Tip="Fit enlarges small sprites by whole pixels">
+                                    <ComboBoxItem Content="Fit" />
+                                    <ComboBoxItem Content="1x" />
+                                    <ComboBoxItem Content="2x" />
+                                    <ComboBoxItem Content="4x" />
+                                </ComboBox>
+                            </StackPanel>
+                        </Grid>
+                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <SelectableTextBlock x:Name="InfoTextBlock" Text="Select a package and an image." TextWrapping="Wrap" />
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

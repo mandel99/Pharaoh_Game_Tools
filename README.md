@@ -1,19 +1,26 @@
 # Pharaoh Game Tools
 
-Pharaoh Game Tools build on WinUI 3.
+Tools for the data files of Pharaoh. The app is built with [Avalonia](https://avaloniaui.net/), so it runs on Windows, Linux and macOS.
 
 ## Features
 
-- `SG Tool` for browsing and editing `.sg3` / `.555` archives
-- sprite preview with metadata, offsets, grouping info, and animation playback
-- overlay-style building animations where a static base sprite is combined with following animation frames
-- `PAK Tool` for opening and browsing and exporting/importing mission files
-- `Text Tool` for viewing/editing text resources with selectable encoding
-- `BIK Player` for loading Bink videos, previewing files from folders, timeline seeking, thumbnail generation, and checkpoint-based seeking
+- `SG3 Tool` for browsing and editing `.sg3` / `.555` archives:
+  - reads the native SG3 layout: the group table, bitmap records and image records, including version 0xD6+ files
+  - decodes raw, run-length (RLE) and isometric images, then encodes them again when saved
+  - groups images by bitmap and by image group, and names tags from the known image group lists
+  - detects animations: building animations shown over their base sprite, water tiles, walkers by facing direction, and plain sequences
+  - preview with zoom, sprite metadata, offsets and animation playback
+  - replaces images from PNG, BMP, JPEG, GIF or WebP files
+  - batch export and import of PNG files
+- `PAK Tool` for opening, browsing, exporting and importing mission files
+- `Text Tool` for viewing and editing TXT / ENG text resources in a chosen encoding
+- `BIK Player` for Bink videos: folder thumbnails, timeline seeking, checkpoint-based seeking and audio
 - AVI / MP4 export from BIK files
-- layout persistence for the WinUI workspace
+- the window size and pane layout are saved between runs
 
 ## Screenshots
+
+These screenshots come from the earlier WinUI version. The Avalonia UI uses the same layout.
 
 ### SG3 Tool
 
@@ -31,52 +38,50 @@ Pharaoh Game Tools build on WinUI 3.
 
 ![Bik Player](docs/screenshots/bik-player.png)
 
-## Included
+## Project layout
 
-- `PharaohGameTools.WinUI` application
-- shared decoder and archive logic required by the WinUI app
-- publish script for framework-dependent single-file x64 output
+- `PharaohGameTools.Desktop`: the Avalonia application
+- `PharaohGameTools`: shared code for archives, decoders and exporters. It uses no OS-specific APIs.
+- `tests/PharaohGameTools.Core.Tests`: checks for the SG3/555 reader, pixel codec, saving, grouping and animation detection
 
-## Build
+## Build and run
 
-```powershell
-dotnet build .\PharaohGameTools.WinUI.sln -c Release
+You need the [.NET 9 SDK](https://dotnet.microsoft.com/download).
+
+```bash
+dotnet run --project PharaohGameTools.Desktop
 ```
 
-## Automatic Build
+Run the tests:
 
-GitHub Actions is configured to:
-
-- restore and build the WinUI solution on every push and pull request
-- run a framework-dependent x64 publish
-- upload the publish output as a workflow artifact
-- on tags like `v1.0.0`, create a GitHub Release and attach the built `exe` plus a zipped publish package
-- include a launcher script and bundled Windows App Runtime MSIX packages for machines that don't already have WinUI runtime installed
+```bash
+dotnet run --project tests/PharaohGameTools.Core.Tests
+```
 
 ## Publish
 
-Framework-dependent single-file x64 publish:
+Self-contained single file. The target machine does not need .NET installed. Use `win-x64`, `linux-x64`, `osx-arm64` or `osx-x64` as the runtime:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\publish-fdd-x64.ps1
+```bash
+dotnet publish PharaohGameTools.Desktop -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o publish/win-x64
 ```
 
-## First Run On Another PC
+## Automatic build
 
-If the target machine doesn't already have the required runtimes, use:
+GitHub Actions (`.github/workflows/build.yml`):
 
-```cmd
-Launch-PharaohGameTools.WinUI.cmd
-```
+- builds the solution and runs the core tests on every push and pull request
+- publishes self-contained single-file builds for `win-x64`, `linux-x64` and `osx-arm64`, and uploads them as workflow artifacts
+- for tags like `v1.0.0`, creates a GitHub Release and attaches a zip for each platform
 
-This launcher will:
+## Audio in the BIK Player
 
-- check for `.NET 9` runtime
-- install a local `.NET` runtime next to the app if needed
-- install `Windows App Runtime / WinUI 3` from the bundled Microsoft MSIX packages if needed
-- start the application
+- Windows: plays through the built-in Windows multimedia API (MCI)
+- Linux: uses the first of these players found on `PATH`: `pw-play`, `paplay`, `aplay` or `ffplay`
+- macOS: uses `afplay`
 
-Target machine requirements for the framework-dependent build:
+Without a player, videos still play, just without sound.
 
-- compatible .NET Desktop Runtime
-- Windows App Runtime / WinUI 3 runtime
+## Linux notes
+
+File dialogs use the desktop portal (xdg-desktop-portal) or GTK 3. Most desktops ship one of these.

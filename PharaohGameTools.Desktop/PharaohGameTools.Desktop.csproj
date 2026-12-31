@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>PharaohGameTools.Desktop</RootNamespace>
+    <AssemblyName>PharaohGameTools</AssemblyName>
+    <Product>Pharaoh Game Tools</Product>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- The shared decoder and archive code predates nullable annotations. -->
+    <NoWarn>$(NoWarn);CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS8632</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.24" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\PharaohGameTools\Core\*.cs" Link="Shared\Core\%(Filename)%(Extension)" />
+    <Compile Include="..\PharaohGameTools\BinkRuntime\*.cs" Link="Shared\BinkRuntime\%(Filename)%(Extension)" />
+    <Compile Include="..\PharaohGameTools\AviPcmExporter.cs" Link="Shared\AviPcmExporter.cs" />
+    <Compile Include="..\PharaohGameTools\ExportProgressInfo.cs" Link="Shared\ExportProgressInfo.cs" />
+    <Compile Include="..\PharaohGameTools\JpegEncoder.cs" Link="Shared\JpegEncoder.cs" />
+    <Compile Include="..\PharaohGameTools\MjpegMp4Muxer.cs" Link="Shared\MjpegMp4Muxer.cs" />
+  </ItemGroup>
+</Project>

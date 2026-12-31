@@ -8,4 +8,3 @@ artifacts/
 *.cache
 *.tmp
 *.log
-!PharaohGameTools.WinUI/Properties/PublishProfiles/*.pubxml
