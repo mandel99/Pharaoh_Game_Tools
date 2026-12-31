@@ -18,6 +18,16 @@ Tools for the data files of Pharaoh. The app is built with [Avalonia](https://av
 - AVI / MP4 export from BIK files
 - the window size and pane layout are saved between runs
 
+## Download
+
+Ready-to-run builds are attached to every [release](https://github.com/mandel99/Pharaoh_Game_Tools/releases). Each push to `master` also leaves builds in the artifacts of its [Actions run](https://github.com/mandel99/Pharaoh_Game_Tools/actions).
+
+- Windows: unzip `PharaohGameTools-win-x64` and run `PharaohGameTools.exe`
+- Linux: unzip `PharaohGameTools-linux-x64` and run `./PharaohGameTools`
+- macOS (Apple Silicon): unzip `PharaohGameTools-osx-arm64` and run `./PharaohGameTools`. The build is not signed, so you may need to allow it under System Settings → Privacy & Security first.
+
+The builds are self-contained, so the target machine does not need .NET. An Actions artifact loses the executable flag on Linux and macOS: run `chmod +x PharaohGameTools` once after unzipping it. The release zips keep the flag.
+
 ## Screenshots
 
 These screenshots come from the earlier WinUI version. The Avalonia UI uses the same layout.
@@ -70,9 +80,20 @@ dotnet publish PharaohGameTools.Desktop -c Release -r win-x64 --self-contained t
 
 GitHub Actions (`.github/workflows/build.yml`):
 
-- builds the solution and runs the core tests on every push and pull request
+- runs on pushes to `master`, on tags like `v1.0.0`, on pull requests, and on manual start
+- builds the solution and runs the core tests
 - publishes self-contained single-file builds for `win-x64`, `linux-x64` and `osx-arm64`, and uploads them as workflow artifacts
-- for tags like `v1.0.0`, creates a GitHub Release and attaches a zip for each platform
+- for tags, creates a GitHub Release with a zip for each platform
+
+To make a release:
+
+```bash
+git tag v1.0.0
+```
+
+```bash
+git push origin v1.0.0
+```
 
 ## Audio in the BIK Player
 
@@ -82,6 +103,17 @@ GitHub Actions (`.github/workflows/build.yml`):
 
 Without a player, videos still play, just without sound.
 
+## Keyboard shortcuts
+
+- `Ctrl+O`: open a file in the active tool
+- `Ctrl+S`: save the active file
+- `Ctrl+Shift+S`: save all files in the SG3 tool
+- `Shift`+click a column header in the SG3 tool to sort by a second column
+
 ## Linux notes
 
 File dialogs use the desktop portal (xdg-desktop-portal) or GTK 3. Most desktops ship one of these.
+
+## Credits
+
+The SG3 layout, the draw rules and the image group names follow the [LostTomb](https://github.com/mandel99/LostTomb) project.
