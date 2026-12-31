@@ -32,7 +32,6 @@ public sealed partial class SgToolView : UserControl
     private readonly ObservableCollection<ArchiveRow> _archiveRows = new();
     private readonly ObservableCollection<ImageRow> _imageRows = new();
     private readonly List<ArchiveItem> _archiveItems = new();
-    private readonly List<ImageEntry> _previewAnimationFrames = new();
     private readonly List<SortCriterion> _archiveSortCriteria = new();
     private readonly List<SortCriterion> _imageSortCriteria = new();
     private readonly DispatcherTimer _previewAnimationTimer = new();
@@ -45,11 +44,8 @@ public sealed partial class SgToolView : UserControl
     private bool _suppressAnimatePreviewToggle;
     private int _previewAnimationFrameIndex;
     private int _previewAnimationDirection = 1;
-    private bool _previewAnimationCanReverse;
     private WriteableBitmap? _previewBitmap;
-    private Rectangle _previewAnimationBounds = Rectangle.Empty;
-    private ImageEntry? _previewAnimationBaseImage;
-    private string _previewAnimationMode = "static";
+    private SgAnimationPlan? _previewAnimationPlan;
     private ArchiveItem? _currentArchiveItem;
     private ImageEntry? _currentImage;
     private SgToolLayoutSettings? _pendingLayoutSettings;
@@ -526,12 +522,9 @@ public sealed partial class SgToolView : UserControl
             _imageRows.Clear();
             _currentImage = null;
             _previewAnimationTimer.Stop();
-            _previewAnimationFrames.Clear();
+            _previewAnimationPlan = null;
             _previewAnimationFrameIndex = 0;
             _previewAnimationDirection = 1;
-            _previewAnimationCanReverse = false;
-            _previewAnimationBounds = Rectangle.Empty;
-            _previewAnimationBaseImage = null;
             PreviewImage.Source = null;
             OverlayTextBlock.Visibility = Visibility.Visible;
             ReplaceImageButton.IsEnabled = false;
@@ -563,14 +556,14 @@ public sealed partial class SgToolView : UserControl
                     Name = image.Name,
                     GroupName = image.GroupName,
                     SubgroupName = image.SubgroupName,
-                    TypeText = image.Record.Type.ToString(),
+                    TypeText = $"{image.Record.DrawType} {SgImageLayout.DescribeKind(image.Record.Kind)}",
                     SizeText = $"{image.Record.Width}x{image.Record.Height}",
                     Source555Name = string.IsNullOrWhiteSpace(image.Source555Name) ? "-" : image.Source555Name,
                     MirrorText = GetMirrorDisplayText(image)
                 });
             }
 
-            PackageInfoTextBlock.Text = $"Package: {_currentArchiveItem.DisplayName}";
+            PackageInfoTextBlock.Text = BuildPackageInfoText(_currentArchiveItem.Container);
             InfoTextBlock.Text = _imageRows.Count > 0
                 ? $"Loaded {_imageRows.Count} record(s). Select an item to load its preview."
                 : "This package does not contain any displayable image records.";
@@ -689,24 +682,24 @@ public sealed partial class SgToolView : UserControl
 
         try
         {
-            RebuildPreviewAnimationFrames(image);
-            if (AnimatePreviewCheckBox.IsChecked == true && _previewAnimationFrames.Count > 1)
+            SgAnimationPlan plan = BuildPreviewAnimation(image);
+            int selectedFrameIndex = plan.IndexOfImage(image.Record.Index);
+            _previewAnimationDirection = 1;
+            if (AnimatePreviewCheckBox.IsChecked == true && plan.IsAnimated)
             {
-                int selectedFrameIndex = _previewAnimationFrames.FindIndex(x => ReferenceEquals(x, image));
-                _previewAnimationFrameIndex = selectedFrameIndex >= 0
-                    ? selectedFrameIndex
-                    : Math.Min(_previewAnimationFrameIndex, _previewAnimationFrames.Count - 1);
-                _previewAnimationDirection = 1;
-                _previewAnimationTimer.Interval = TimeSpan.FromMilliseconds(GetPreviewAnimationInterval(_previewAnimationFrames[_previewAnimationFrameIndex]));
-                await ShowPreviewFrameAsync(image, _previewAnimationFrames[_previewAnimationFrameIndex], _previewAnimationFrameIndex + 1, _previewAnimationFrames.Count);
+                _previewAnimationFrameIndex = Math.Max(0, selectedFrameIndex);
+                _previewAnimationTimer.Interval = TimeSpan.FromMilliseconds(plan.IntervalMs);
+                await ShowPreviewFrameAsync(image, plan.Frames[_previewAnimationFrameIndex], _previewAnimationFrameIndex + 1, plan.Frames.Count);
                 _previewAnimationTimer.Start();
             }
             else
             {
                 _previewAnimationTimer.Stop();
-                _previewAnimationFrameIndex = 0;
-                _previewAnimationDirection = 1;
-                await ShowPreviewFrameAsync(image, image, 1, Math.Max(1, _previewAnimationFrames.Count));
+                _previewAnimationFrameIndex = Math.Max(0, selectedFrameIndex);
+                SgAnimationFrame frame = selectedFrameIndex >= 0
+                    ? plan.Frames[selectedFrameIndex]
+                    : new SgAnimationFrame { Image = image.Record.Index };
+                await ShowPreviewFrameAsync(image, frame, _previewAnimationFrameIndex + 1, plan.Frames.Count);
             }
         }
         catch (Exception ex)
@@ -764,9 +757,10 @@ public sealed partial class SgToolView : UserControl
             return;
         }
 
-        if (image.Record.IsMirror)
+        string? blocker = SgArchive.GetReplaceBlocker(image.Container, image);
+        if (blocker != null)
         {
-            await ShowMessageAsync("Replace Image", "A mirrored record cannot be replaced directly. Select the original non-mirrored record.");
+            await ShowMessageAsync("Replace Image", blocker);
             return;
         }
 
@@ -785,10 +779,11 @@ public sealed partial class SgToolView : UserControl
 
         try
         {
+            Tuple<int, int> expectedSize = SgArchive.GetImageSize(image.Container, image.Record);
             using Bitmap temp = new(file.Path);
-            if (temp.Width != image.Record.Width || temp.Height != image.Record.Height)
+            if (temp.Width != expectedSize.Item1 || temp.Height != expectedSize.Item2)
             {
-                throw new InvalidOperationException($"Image size must be {image.Record.Width}x{image.Record.Height}.");
+                throw new InvalidOperationException($"Image size must be {expectedSize.Item1}x{expectedSize.Item2}.");
             }
 
             image.ReplacementBitmap?.Dispose();
@@ -859,26 +854,84 @@ public sealed partial class SgToolView : UserControl
         await UpdatePreviewAsync();
     }
 
-    private static string BuildImageInfoText(ImageEntry selectedImage, ImageEntry frameImage, int frameNumber, int totalFrames, string animationMode, ImageEntry? baseImage)
+    private static string BuildImageInfoText(ImageEntry selectedImage, ImageEntry frameImage, int frameNumber, int totalFrames, SgAnimationPlan? plan)
     {
+        ImageRecord record = frameImage.Record;
+        StructuralSubgroup? group = frameImage.Group;
+        ImageNameResolution? resolution = frameImage.Resolution;
+        Tuple<int, int> decodedSize = SgArchive.GetImageSize(frameImage.Container, record);
+        string sizeText = decodedSize.Item1 == record.Width && decodedSize.Item2 == record.Height
+            ? $"{record.Width}x{record.Height}"
+            : $"{record.Width}x{record.Height} (drawn {decodedSize.Item1}x{decodedSize.Item2})";
+        string groupText = group == null
+            ? "-"
+            : group.IsSystemBlock
+                ? $"system images {group.StartImage:D4}-{group.EndImage:D4}"
+                : $"{group.GroupNumber} (images {group.StartImage:D4}-{group.EndImage:D4})";
+        string tagText = resolution?.TagId == null
+            ? "-"
+            : $"{resolution.TagId} {resolution.TagName ?? string.Empty}".TrimEnd();
+        string kindText = $"{SgImageLayout.DescribeKind(record.Kind)} (draw type {record.DrawType}"
+            + (record.IsFullyCompressed ? ", compressed" : string.Empty)
+            + (record.IsExternal ? ", external" : string.Empty)
+            + (record.HasIsometricTop ? ", top" : string.Empty)
+            + ")";
+        string bitmapText = frameImage.Bitmap == null ? "-" : $"{record.BitmapId} {frameImage.Bitmap.FileName}";
+        string sourceText = !string.IsNullOrWhiteSpace(frameImage.Source555Name)
+            ? frameImage.Source555Name
+            : string.IsNullOrWhiteSpace(frameImage.Expected555Name) ? "-" : frameImage.Expected555Name + " (missing)";
         return string.Join(Environment.NewLine, new[]
         {
             $"ID: {frameImage.DisplayId:D4}",
             $"Name: {frameImage.Name}",
             $"Group: {frameImage.GroupName}",
             $"Subgroup: {frameImage.SubgroupName}",
-            $"Type: {frameImage.Record.Type}",
-            $"NumSprites: {frameImage.Record.NumSprites}",
-            $"Size: {frameImage.Record.Width}x{frameImage.Record.Height}",
-            $"Offset: {frameImage.Record.SpriteOffsetX}, {frameImage.Record.SpriteOffsetY}",
-            $"Speed ID: {frameImage.Record.SpeedId}",
-            $"Source: {(string.IsNullOrWhiteSpace(frameImage.Source555Name) ? "-" : frameImage.Source555Name)}",
+            $"Name source: {frameImage.NameSource}",
+            $"Image group: {groupText}",
+            $"Image tag: {tagText}",
+            $"Runtime ID: {(resolution?.RuntimeImageId?.ToString() ?? "-")}",
+            $"Kind: {kindText}",
+            $"Size: {sizeText}",
+            $"Sprite offset: {record.SpriteOffsetX}, {record.SpriteOffsetY}",
+            $"Animation frames: {record.NumSprites}, speed {record.SpeedId}{(record.CanReverse ? ", forward and back" : string.Empty)}",
+            $"Bitmap: {bitmapText}",
+            $"Source: {sourceText}",
             $"Mirror of: {GetMirrorDisplayText(frameImage)}",
             $"State: {(frameImage.IsModified ? "Modified" : "Original")}",
             $"Frame: {frameNumber}/{Math.Max(1, totalFrames)}",
-            $"Animation mode: {animationMode}",
-            $"Animation base: {(baseImage == null ? "-" : baseImage.DisplayId.ToString("D4"))}"
+            $"Animation: {plan?.Description ?? "-"}"
         });
+    }
+
+    private static string BuildPackageInfoText(SgContainer container)
+    {
+        string text = $"Package: {container.DisplayName}";
+        if (container.LibrarySlot is int slot)
+        {
+            text += $" | slot {slot}";
+            if (container.FirstTag is int firstTag)
+            {
+                text += container.TagCount > 0
+                    ? $", tags {firstTag}-{firstTag + container.TagCount - 1}"
+                    : ", no tags";
+                if (!container.TagsMatchSlot)
+                {
+                    text += $" (slot expects {container.ExpectedTagCount})";
+                }
+            }
+
+            if (container.LibrarySlotCandidates.Length > 1)
+            {
+                text += " (slot " + string.Join("/", container.LibrarySlotCandidates) + ")";
+            }
+        }
+
+        if (container.GameSkipsSystemImages)
+        {
+            text += " | system images skipped by the game";
+        }
+
+        return text;
     }
 
     private static string GetArchiveStateText(ArchiveItem archiveItem)
@@ -916,24 +969,25 @@ public sealed partial class SgToolView : UserControl
         return "-";
     }
 
-    private static PreviewBitmapData DecodePreviewBitmapData(IReadOnlyList<ImageEntry> images, Rectangle contentBounds)
+    private static ImageEntry? FindImage(SgContainer container, int recordIndex)
     {
-        if (images == null || images.Count == 0)
+        int position = recordIndex - 1;
+        if (position >= 0 && position < container.Images.Count && container.Images[position].Record.Index == recordIndex)
         {
-            return new PreviewBitmapData
-            {
-                Width = 1,
-                Height = 1,
-                Pixels = new byte[4]
-            };
+            return container.Images[position];
         }
 
-        ImageEntry anchorImage = images[images.Count - 1];
-        Rectangle frameBounds = contentBounds.IsEmpty
-            ? new Rectangle(-anchorImage.Record.SpriteOffsetX, -anchorImage.Record.SpriteOffsetY, anchorImage.Record.Width, anchorImage.Record.Height)
-            : contentBounds;
-        int width = Math.Max(1, frameBounds.Width);
-        int height = Math.Max(1, frameBounds.Height);
+        return container.Images.FirstOrDefault(x => x.Record.Index == recordIndex);
+    }
+
+    /// <summary>Draws one animation frame: the building base (if any) at (0, 0) and the frame at its place.</summary>
+    private static PreviewBitmapData DecodePreviewBitmapData(SgContainer container, SgAnimationPlan? plan, SgAnimationFrame frame)
+    {
+        Tuple<int, int> frameSize = SgArchive.GetImageSize(container, container.Records[frame.Image]);
+        Rectangle frameBounds = new(frame.X, frame.Y, frameSize.Item1, frameSize.Item2);
+        Rectangle bounds = plan == null || plan.Bounds.IsEmpty ? frameBounds : Rectangle.Union(plan.Bounds, frameBounds);
+        int width = Math.Max(1, bounds.Width);
+        int height = Math.Max(1, bounds.Height);
 
         using Bitmap canvas = new(width, height, PixelFormat.Format32bppArgb);
         using (Graphics graphics = Graphics.FromImage(canvas))
@@ -943,12 +997,24 @@ public sealed partial class SgToolView : UserControl
             graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
             graphics.PixelOffsetMode = PixelOffsetMode.Half;
 
-            foreach (ImageEntry image in images)
+            if (plan?.BaseImage is int baseIndex)
             {
-                using Bitmap bitmap = ImagingCodec.DecodeImage(image.Container, image);
-                int destX = -frameBounds.X - image.Record.SpriteOffsetX;
-                int destY = -frameBounds.Y - image.Record.SpriteOffsetY;
-                graphics.DrawImageUnscaled(bitmap, destX, destY);
+                ImageEntry? baseImage = FindImage(container, baseIndex);
+                if (baseImage != null)
+                {
+                    using Bitmap baseBitmap = ImagingCodec.DecodeImage(container, baseImage);
+                    graphics.DrawImageUnscaled(baseBitmap, -bounds.X, -bounds.Y);
+                }
+            }
+
+            if (plan?.BaseImage != frame.Image)
+            {
+                ImageEntry? frameImage = FindImage(container, frame.Image);
+                if (frameImage != null)
+                {
+                    using Bitmap frameBitmap = ImagingCodec.DecodeImage(container, frameImage);
+                    graphics.DrawImageUnscaled(frameBitmap, frame.X - bounds.X, frame.Y - bounds.Y);
+                }
             }
         }
 
@@ -987,119 +1053,31 @@ public sealed partial class SgToolView : UserControl
         return target;
     }
 
-    private async Task ShowPreviewFrameAsync(ImageEntry selectedImage, ImageEntry frameImage, int frameNumber, int totalFrames)
+    private async Task ShowPreviewFrameAsync(ImageEntry selectedImage, SgAnimationFrame frame, int frameNumber, int totalFrames)
     {
-        IReadOnlyList<ImageEntry> compositeImages = GetPreviewCompositeImages(frameImage);
-        ImageEntry boundsAnchor = compositeImages[compositeImages.Count - 1];
-        Rectangle contentBounds = _previewAnimationBounds.IsEmpty
-            ? new Rectangle(-boundsAnchor.Record.SpriteOffsetX, -boundsAnchor.Record.SpriteOffsetY, boundsAnchor.Record.Width, boundsAnchor.Record.Height)
-            : _previewAnimationBounds;
-
-        PreviewBitmapData previewData = await Task.Run(() => DecodePreviewBitmapData(compositeImages, contentBounds));
+        SgAnimationPlan? plan = _previewAnimationPlan;
+        SgContainer container = selectedImage.Container;
+        PreviewBitmapData previewData = await Task.Run(() => DecodePreviewBitmapData(container, plan, frame));
         if (!ReferenceEquals(selectedImage, GetSelectedImage()))
         {
             return;
         }
 
+        ImageEntry frameImage = FindImage(container, frame.Image) ?? selectedImage;
         PreviewImage.Source = CreateBitmapSource(previewData);
         OverlayTextBlock.Visibility = Visibility.Collapsed;
-        PackageInfoTextBlock.Text = $"Package: {selectedImage.Container.DisplayName}";
-        InfoTextBlock.Text = BuildImageInfoText(selectedImage, frameImage, frameNumber, totalFrames, _previewAnimationMode, _previewAnimationBaseImage);
+        PackageInfoTextBlock.Text = BuildPackageInfoText(container);
+        InfoTextBlock.Text = BuildImageInfoText(selectedImage, frameImage, frameNumber, totalFrames, plan);
         SaveImageButton.IsEnabled = true;
-        ReplaceImageButton.IsEnabled = (AnimatePreviewCheckBox.IsChecked != true) && !selectedImage.Record.IsMirror;
+        ReplaceImageButton.IsEnabled = (AnimatePreviewCheckBox.IsChecked != true)
+            && SgArchive.GetReplaceBlocker(container, selectedImage) == null;
     }
 
-    private void RebuildPreviewAnimationFrames(ImageEntry selectedImage)
+    private SgAnimationPlan BuildPreviewAnimation(ImageEntry selectedImage)
     {
-        _previewAnimationFrames.Clear();
-        _previewAnimationBounds = Rectangle.Empty;
-        _previewAnimationCanReverse = false;
-        _previewAnimationBaseImage = null;
-        _previewAnimationMode = "static";
-        if (selectedImage == null)
-        {
-            AnimatePreviewCheckBox.IsEnabled = false;
-            return;
-        }
-
-        List<ImageEntry>? frames;
-        if (TryGetOverlayAnimationFramesFromSpriteCount(selectedImage, out ImageEntry? countedOverlayBaseImage, out List<ImageEntry>? countedOverlayFrames))
-        {
-            _previewAnimationBaseImage = countedOverlayBaseImage;
-            frames = countedOverlayFrames;
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "overlay_sprite_count";
-            }
-        }
-        else if (IsTerrainStyleAnimationPack(selectedImage.Container))
-        {
-            frames = TryGetTerrainAnimationFrames(selectedImage);
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "terrain";
-            }
-        }
-        else
-        {
-            frames = TryGetSpriteCountAnimationFrames(selectedImage);
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "sprite_count";
-            }
-        }
-
-        if ((frames == null || frames.Count <= 1) && TryGetStringGroupAnimationFrames(selectedImage, out List<ImageEntry>? stringGroupFrames))
-        {
-            frames = stringGroupFrames;
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "string_group";
-            }
-        }
-
-        if ((frames == null || frames.Count <= 1) && IsEnemyStyleAnimationPack(selectedImage.Container))
-        {
-            frames = TryGetEnemyMacroAnimationFrames(selectedImage);
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "enemy";
-            }
-        }
-        else if ((frames == null || frames.Count <= 1) && IsAmbientStyleAnimationPack(selectedImage.Container))
-        {
-            frames = TryGetAmbientAnimationFrames(selectedImage);
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "ambient";
-            }
-        }
-
-        if ((frames == null || frames.Count <= 1) && TryGetOverlayAnimationFrames(selectedImage, out ImageEntry? overlayBaseImage, out List<ImageEntry>? overlayFrames))
-        {
-            _previewAnimationBaseImage = overlayBaseImage;
-            frames = overlayFrames;
-            if (frames != null && frames.Count > 1)
-            {
-                _previewAnimationMode = "overlay_generic";
-            }
-        }
-
-        if (frames == null || frames.Count == 0)
-        {
-            _previewAnimationFrames.Add(selectedImage);
-            _previewAnimationMode = "static";
-        }
-        else
-        {
-            _previewAnimationFrames.AddRange(frames);
-        }
-
-        _previewAnimationCanReverse = _previewAnimationFrames.Count > 1
-            && _previewAnimationFrames.All(x => x.Record != null && x.Record.CanReverse);
-        _previewAnimationBounds = BuildPreviewAnimationBounds(_previewAnimationFrames, _previewAnimationBaseImage);
-
-        AnimatePreviewCheckBox.IsEnabled = _previewAnimationFrames.Count > 1;
+        SgAnimationPlan plan = SgAnimation.Find(selectedImage.Container, selectedImage);
+        _previewAnimationPlan = plan;
+        AnimatePreviewCheckBox.IsEnabled = plan.IsAnimated;
         _suppressAnimatePreviewToggle = true;
         try
         {
@@ -1109,599 +1087,8 @@ public sealed partial class SgToolView : UserControl
         {
             _suppressAnimatePreviewToggle = false;
         }
-    }
 
-    private IReadOnlyList<ImageEntry> GetPreviewCompositeImages(ImageEntry frameImage)
-    {
-        if (_previewAnimationBaseImage == null || ReferenceEquals(frameImage, _previewAnimationBaseImage))
-        {
-            return new[] { frameImage };
-        }
-
-        return new[] { _previewAnimationBaseImage, frameImage };
-    }
-
-    private bool TryGetStringGroupAnimationFrames(ImageEntry selectedImage, out List<ImageEntry>? frames)
-    {
-        frames = null;
-        if (selectedImage?.Container == null || selectedImage.Record == null || selectedImage.Resolution == null)
-        {
-            return false;
-        }
-
-        StructuralSubgroup? subgroup = selectedImage.Container.StructuralSubgroups
-            .FirstOrDefault(x => x.SlotIndex == selectedImage.Resolution.StructuralSubgroupSlot);
-        if (subgroup == null)
-        {
-            return false;
-        }
-
-        if (!StringGroupProfile.TryResolve(selectedImage.Container, selectedImage.Record, subgroup, out StringGroupProfileEntry entry))
-        {
-            return false;
-        }
-
-        if (!StringGroupProfile.ShouldAnimate(entry, subgroup))
-        {
-            return true;
-        }
-
-        List<ImageEntry> subgroupFrames = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .Where(x => x.Resolution != null && x.Resolution.StructuralSubgroupSlot == subgroup.SlotIndex)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (subgroupFrames.Count <= 1)
-        {
-            return true;
-        }
-
-        int directionCount = StringGroupProfile.GetDirectionCount(entry, subgroup);
-        if (directionCount > 0 && subgroupFrames.Count % directionCount == 0)
-        {
-            int framesPerDirection = subgroupFrames.Count / directionCount;
-            if (framesPerDirection > 1)
-            {
-                int selectedPosition = subgroupFrames.FindIndex(x => ReferenceEquals(x, selectedImage));
-                if (selectedPosition >= 0)
-                {
-                    int directionOffset = selectedPosition % directionCount;
-                    frames = new List<ImageEntry>();
-                    for (int i = directionOffset; i < subgroupFrames.Count; i += directionCount)
-                    {
-                        frames.Add(subgroupFrames[i]);
-                    }
-
-                    return true;
-                }
-            }
-        }
-
-        frames = subgroupFrames;
-        return true;
-    }
-
-    private List<ImageEntry>? TryGetSpriteCountAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage == null || selectedImage.Record == null || selectedImage.Record.NumSprites <= 1)
-        {
-            return null;
-        }
-
-        List<ImageEntry> ordered = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        int selectedIndex = ordered.FindIndex(x => ReferenceEquals(x, selectedImage));
-        if (selectedIndex < 0)
-        {
-            return null;
-        }
-
-        int runStart = selectedIndex;
-        int runEnd = selectedIndex;
-        while (runStart > 0 && IsAnimationFrameCompatible(selectedImage, ordered[runStart - 1]))
-        {
-            runStart--;
-        }
-
-        while (runEnd + 1 < ordered.Count && IsAnimationFrameCompatible(selectedImage, ordered[runEnd + 1]))
-        {
-            runEnd++;
-        }
-
-        List<ImageEntry> contiguousRun = ordered.Skip(runStart).Take(runEnd - runStart + 1).ToList();
-        int spriteCount = selectedImage.Record.NumSprites;
-        if (contiguousRun.Count < spriteCount)
-        {
-            return null;
-        }
-
-        int relativeIndex = selectedIndex - runStart;
-        int chunkStart = runStart + ((relativeIndex / spriteCount) * spriteCount);
-        if (chunkStart < 0 || chunkStart + spriteCount > ordered.Count)
-        {
-            return null;
-        }
-
-        List<ImageEntry> chunk = ordered.Skip(chunkStart).Take(spriteCount).ToList();
-        return chunk.All(x => IsAnimationFrameCompatible(selectedImage, x)) ? chunk : null;
-    }
-
-    private List<ImageEntry>? TryGetTerrainAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage?.Container == null || selectedImage.Record == null)
-        {
-            return null;
-        }
-
-        if (selectedImage.Record.NumSprites > 1 || (selectedImage.Record.Type != 0 && selectedImage.Record.Type != 256))
-        {
-            return null;
-        }
-
-        List<ImageEntry> ordered = selectedImage.Container.Images
-            .Where(x => x != null && x.Record != null && x.Record.HasData && !x.Record.IsMirror)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        int selectedIndex = ordered.FindIndex(x => ReferenceEquals(x, selectedImage));
-        if (selectedIndex < 0)
-        {
-            return null;
-        }
-
-        int runStart = selectedIndex;
-        int runEnd = selectedIndex;
-        while (runStart > 0 && IsTerrainAnimationFrameCompatible(selectedImage, ordered[runStart - 1]))
-        {
-            runStart--;
-        }
-
-        while (runEnd + 1 < ordered.Count && IsTerrainAnimationFrameCompatible(selectedImage, ordered[runEnd + 1]))
-        {
-            runEnd++;
-        }
-
-        List<ImageEntry> run = ordered.Skip(runStart).Take(runEnd - runStart + 1).ToList();
-        return run.Count == 8 ? run : null;
-    }
-
-    private List<ImageEntry>? TryGetEnemyMacroAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage?.Container == null || selectedImage.Resolution == null)
-        {
-            return null;
-        }
-
-        StructuralSubgroup? subgroup = selectedImage.Container.StructuralSubgroups
-            .FirstOrDefault(x => x.SlotIndex == selectedImage.Resolution.StructuralSubgroupSlot);
-        if (subgroup == null)
-        {
-            return null;
-        }
-
-        if (selectedImage.Container.StructuralSubgroups.Count == 10)
-        {
-            int subgroupLength = subgroup.EndImage - subgroup.StartImage + 1;
-            if (subgroupLength == 8)
-            {
-                return TryGetCompactSubgroupAnimationFrames(selectedImage);
-            }
-
-            if (subgroupLength == 128
-                && (selectedImage.GroupName.IndexOf("TRANSPORT", StringComparison.OrdinalIgnoreCase) >= 0
-                    || selectedImage.GroupName.IndexOf("WARSHIP", StringComparison.OrdinalIgnoreCase) >= 0))
-            {
-                return TryGetSteppedAnimationFrames(selectedImage, 32);
-            }
-
-            return TryGetDirectionalAnimationFrames(selectedImage);
-        }
-
-        return subgroup.PhysicalOrder switch
-        {
-            2 or 6 or 9 or 12 or 15 => TryGetCompactSubgroupAnimationFrames(selectedImage),
-            _ => TryGetDirectionalAnimationFrames(selectedImage)
-        };
-    }
-
-    private List<ImageEntry>? TryGetSteppedAnimationFrames(ImageEntry selectedImage, int step)
-    {
-        if (selectedImage == null || selectedImage.Record == null || selectedImage.Resolution == null || step <= 1)
-        {
-            return null;
-        }
-
-        int subgroupSlot = selectedImage.Resolution.StructuralSubgroupSlot;
-        if (subgroupSlot <= 0)
-        {
-            return null;
-        }
-
-        List<ImageEntry> subgroupFrames = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .Where(x => x.Resolution != null && x.Resolution.StructuralSubgroupSlot == subgroupSlot)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (subgroupFrames.Count < step * 2 || subgroupFrames.Count % step != 0)
-        {
-            return null;
-        }
-
-        int selectedPosition = subgroupFrames.FindIndex(x => ReferenceEquals(x, selectedImage));
-        if (selectedPosition < 0)
-        {
-            return null;
-        }
-
-        int offset = selectedPosition % step;
-        List<ImageEntry> frames = new();
-        for (int i = offset; i < subgroupFrames.Count; i += step)
-        {
-            ImageEntry frame = subgroupFrames[i];
-            if (frame.Record.Type != selectedImage.Record.Type
-                || frame.Record.BitmapId != selectedImage.Record.BitmapId
-                || !string.Equals(frame.Source555Name, selectedImage.Source555Name, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            frames.Add(frame);
-        }
-
-        return frames.Count > 1 ? frames : null;
-    }
-
-    private List<ImageEntry>? TryGetDirectionalAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage == null || selectedImage.Record == null || selectedImage.Resolution == null)
-        {
-            return null;
-        }
-
-        int subgroupSlot = selectedImage.Resolution.StructuralSubgroupSlot;
-        if (subgroupSlot <= 0)
-        {
-            return null;
-        }
-
-        List<ImageEntry> subgroupFrames = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .Where(x => x.Resolution != null && x.Resolution.StructuralSubgroupSlot == subgroupSlot)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (subgroupFrames.Count < 16 || subgroupFrames.Count % 8 != 0)
-        {
-            return null;
-        }
-
-        int selectedPosition = subgroupFrames.FindIndex(x => ReferenceEquals(x, selectedImage));
-        if (selectedPosition < 0)
-        {
-            return null;
-        }
-
-        int directionOffset = selectedPosition % 8;
-        List<ImageEntry> frames = new();
-        for (int i = directionOffset; i < subgroupFrames.Count; i += 8)
-        {
-            ImageEntry frame = subgroupFrames[i];
-            if (frame.Record.Type != selectedImage.Record.Type
-                || frame.Record.BitmapId != selectedImage.Record.BitmapId
-                || !string.Equals(frame.Source555Name, selectedImage.Source555Name, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            frames.Add(frame);
-        }
-
-        return frames.Count > 1 ? frames : null;
-    }
-
-    private List<ImageEntry>? TryGetCompactSubgroupAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage == null || selectedImage.Record == null || selectedImage.Resolution == null)
-        {
-            return null;
-        }
-
-        int subgroupSlot = selectedImage.Resolution.StructuralSubgroupSlot;
-        if (subgroupSlot <= 0 || selectedImage.Record.NumSprites > 1)
-        {
-            return null;
-        }
-
-        List<ImageEntry> subgroupFrames = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .Where(x => x.Resolution != null && x.Resolution.StructuralSubgroupSlot == subgroupSlot)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (subgroupFrames.Count <= 1 || subgroupFrames.Count > 16)
-        {
-            return null;
-        }
-
-        if (subgroupFrames.Any(x => x.Record.IsMirror || x.Record.MirrorOfIndex.HasValue))
-        {
-            return null;
-        }
-
-        if (subgroupFrames.Any(x =>
-            x.Record.Type != selectedImage.Record.Type
-            || x.Record.BitmapId != selectedImage.Record.BitmapId
-            || !string.Equals(x.Source555Name, selectedImage.Source555Name, StringComparison.OrdinalIgnoreCase)))
-        {
-            return null;
-        }
-
-        return subgroupFrames;
-    }
-
-    private List<ImageEntry>? TryGetAmbientAnimationFrames(ImageEntry selectedImage)
-    {
-        if (selectedImage == null || selectedImage.Resolution == null)
-        {
-            return null;
-        }
-
-        int subgroupSlot = selectedImage.Resolution.StructuralSubgroupSlot;
-        if (subgroupSlot <= 0)
-        {
-            return null;
-        }
-
-        List<ImageEntry> subgroupFrames = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .Where(x => x.Resolution != null && x.Resolution.StructuralSubgroupSlot == subgroupSlot)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (subgroupFrames.Count <= 1)
-        {
-            return null;
-        }
-
-        StructuralSubgroup? subgroup = selectedImage.Container.StructuralSubgroups
-            .FirstOrDefault(x => x.SlotIndex == subgroupSlot);
-        SprAmbientProfileEntry? profileEntry = SprAmbientProfile.FindEntry(selectedImage.Container, selectedImage.Record, subgroup);
-        if (profileEntry != null)
-        {
-            int directionCount = SprAmbientProfile.GetDirectionCount(profileEntry);
-            int framesPerDirection = SprAmbientProfile.GetFramesPerDirection(profileEntry);
-            if (directionCount > 0 && framesPerDirection <= 1)
-            {
-                return null;
-            }
-
-            if (directionCount > 0 && framesPerDirection > 1)
-            {
-                int selectedPosition = subgroupFrames.FindIndex(x => ReferenceEquals(x, selectedImage));
-                if (selectedPosition >= 0
-                    && subgroupFrames.Count >= directionCount
-                    && subgroupFrames.Count % directionCount == 0)
-                {
-                    int directionOffset = selectedPosition % directionCount;
-                    List<ImageEntry> frames = new();
-                    for (int i = directionOffset; i < subgroupFrames.Count; i += directionCount)
-                    {
-                        frames.Add(subgroupFrames[i]);
-                    }
-
-                    return frames.Count > 1 ? frames : null;
-                }
-            }
-
-            return subgroupFrames.Count > 1 ? subgroupFrames : null;
-        }
-
-        if (subgroupFrames.Any(x =>
-            x.Record.Type != selectedImage.Record.Type
-            || x.Record.BitmapId != selectedImage.Record.BitmapId
-            || !string.Equals(x.Source555Name, selectedImage.Source555Name, StringComparison.OrdinalIgnoreCase)))
-        {
-            return null;
-        }
-
-        int count = subgroupFrames.Count;
-        if (subgroupFrames.Any(x => x.Record.IsMirror || x.Record.MirrorOfIndex.HasValue))
-        {
-            if (count < 8 || count % 8 != 0)
-            {
-                return null;
-            }
-
-            int selectedPosition = subgroupFrames.FindIndex(x => ReferenceEquals(x, selectedImage));
-            if (selectedPosition < 0)
-            {
-                return null;
-            }
-
-            int directionOffset = selectedPosition % 8;
-            List<ImageEntry> frames = new();
-            for (int i = directionOffset; i < subgroupFrames.Count; i += 8)
-            {
-                frames.Add(subgroupFrames[i]);
-            }
-
-            return frames.Count > 1 ? frames : null;
-        }
-
-        return subgroupFrames;
-    }
-
-    private bool TryGetOverlayAnimationFrames(ImageEntry selectedImage, out ImageEntry? baseImage, out List<ImageEntry>? frames)
-    {
-        baseImage = null;
-        frames = null;
-        if (selectedImage?.Container == null || selectedImage.Record == null)
-        {
-            return false;
-        }
-
-        List<ImageEntry> ordered = selectedImage.Container.Images
-            .Where(IsAnimationCandidateImage)
-            .OrderBy(x => x.DisplayId)
-            .ToList();
-        if (ordered.Count < 3)
-        {
-            return false;
-        }
-
-        for (int baseIndex = 0; baseIndex < ordered.Count - 2; baseIndex++)
-        {
-            ImageEntry candidateBase = ordered[baseIndex];
-            if (!IsOverlayAnimationBaseCandidate(candidateBase))
-            {
-                continue;
-            }
-
-            List<ImageEntry> candidateFrames = BuildOverlayAnimationSequence(ordered, baseIndex);
-            if (candidateFrames.Count < 2)
-            {
-                continue;
-            }
-
-            bool selectedParticipates = ReferenceEquals(selectedImage, candidateBase)
-                || candidateFrames.Any(frame => ReferenceEquals(frame, selectedImage));
-            if (!selectedParticipates)
-            {
-                continue;
-            }
-
-            baseImage = candidateBase;
-            frames = candidateFrames;
-            return true;
-        }
-
-        return false;
-    }
-
-    private bool TryGetOverlayAnimationFramesFromSpriteCount(ImageEntry selectedImage, out ImageEntry? baseImage, out List<ImageEntry>? frames)
-    {
-        baseImage = null;
-        frames = null;
-        if (selectedImage?.Container == null || selectedImage.Record == null)
-        {
-            return false;
-        }
-
-        ImageEntry? candidateBase = null;
-        if (selectedImage.Record.NumSprites > 1)
-        {
-            candidateBase = selectedImage;
-        }
-        else
-        {
-            for (int baseId = selectedImage.DisplayId - 1; baseId >= 0; baseId--)
-            {
-                ImageEntry? previous = selectedImage.Container.Images.FirstOrDefault(x => x.DisplayId == baseId);
-                if (previous?.Record == null || previous.Record.NumSprites <= 1)
-                {
-                    continue;
-                }
-
-                int frameCount = previous.Record.NumSprites;
-                if (selectedImage.DisplayId <= previous.DisplayId + frameCount)
-                {
-                    candidateBase = previous;
-                    break;
-                }
-            }
-        }
-
-        if (!IsOverlaySpriteCountBaseCandidate(candidateBase))
-        {
-            return false;
-        }
-
-        List<ImageEntry> candidateFrames = BuildOverlayAnimationSequenceFromSpriteCount(candidateBase.Container.Images, candidateBase);
-        if (candidateFrames.Count < 2)
-        {
-            return false;
-        }
-
-        bool selectedParticipates = ReferenceEquals(selectedImage, candidateBase)
-            || candidateFrames.Any(frame => ReferenceEquals(frame, selectedImage));
-        if (!selectedParticipates)
-        {
-            return false;
-        }
-
-        baseImage = candidateBase;
-        frames = candidateFrames;
-        return true;
-    }
-
-    private static List<ImageEntry> BuildOverlayAnimationSequence(IReadOnlyList<ImageEntry> ordered, int baseIndex)
-    {
-        ImageEntry baseImage = ordered[baseIndex];
-        List<ImageEntry> frames = new();
-        bool hasAnimatedSignal = false;
-
-        for (int i = baseIndex + 1; i < ordered.Count; i++)
-        {
-            ImageEntry candidate = ordered[i];
-            if (candidate.DisplayId != ordered[i - 1].DisplayId + 1)
-            {
-                break;
-            }
-
-            if (!IsOverlayAnimationFrameCompatible(baseImage, candidate))
-            {
-                break;
-            }
-
-            if (candidate.Record.SpeedId > 0
-                || candidate.Record.SpriteOffsetX != baseImage.Record.SpriteOffsetX
-                || candidate.Record.SpriteOffsetY != baseImage.Record.SpriteOffsetY
-                || candidate.Record.Width != baseImage.Record.Width
-                || candidate.Record.Height != baseImage.Record.Height)
-            {
-                hasAnimatedSignal = true;
-            }
-
-            frames.Add(candidate);
-        }
-
-        return hasAnimatedSignal ? frames : new List<ImageEntry>();
-    }
-
-    private static List<ImageEntry> BuildOverlayAnimationSequenceFromSpriteCount(IReadOnlyList<ImageEntry> images, ImageEntry baseImage)
-    {
-        if (!IsOverlaySpriteCountBaseCandidate(baseImage) || baseImage.Record.NumSprites <= 1)
-        {
-            return new List<ImageEntry>();
-        }
-
-        int expectedFrameCount = baseImage.Record.NumSprites;
-        List<ImageEntry> frames = new(expectedFrameCount);
-        for (int i = 1; i <= expectedFrameCount; i++)
-        {
-            ImageEntry? candidate = images.FirstOrDefault(x => x.DisplayId == baseImage.DisplayId + i);
-            if (candidate == null)
-            {
-                return new List<ImageEntry>();
-            }
-
-            if (!IsOverlayAnimationFrameFromSpriteCountCompatible(baseImage, candidate))
-            {
-                return new List<ImageEntry>();
-            }
-
-            frames.Add(candidate);
-        }
-
-        return frames;
-    }
-
-    private static bool IsAnimationCandidateImage(ImageEntry image)
-    {
-        if (image == null || image.Record == null || image.Record.Width <= 0 || image.Record.Height <= 0)
-        {
-            return false;
-        }
-
-        return image.Record.HasData || image.Record.IsMirror || image.Record.MirrorOfIndex.HasValue;
+        return plan;
     }
 
     private static bool IsDisplayableImage(ImageEntry image)
@@ -1711,226 +1098,6 @@ public sealed partial class SgToolView : UserControl
             && image.Record.Width > 0
             && image.Record.Height > 0
             && (image.Record.HasData || image.Record.IsMirror || image.Record.MirrorOfIndex.HasValue);
-    }
-
-    private static bool IsOverlayAnimationBaseCandidate(ImageEntry image)
-    {
-        return image != null
-            && image.Record != null
-            && image.Record.HasData
-            && !image.Record.IsMirror
-            && !image.Record.MirrorOfIndex.HasValue
-            && image.Record.Width > 0
-            && image.Record.Height > 0
-            && image.Record.NumSprites <= 1;
-    }
-
-    private static bool IsOverlaySpriteCountBaseCandidate(ImageEntry image)
-    {
-        return image != null
-            && image.Record != null
-            && image.Record.HasData
-            && !image.Record.IsMirror
-            && !image.Record.MirrorOfIndex.HasValue
-            && image.Record.Width > 0
-            && image.Record.Height > 0
-            && image.Record.NumSprites > 1;
-    }
-
-    private static bool IsOverlayAnimationFrameCompatible(ImageEntry baseImage, ImageEntry candidate)
-    {
-        if (!IsOverlayAnimationBaseCandidate(baseImage)
-            || candidate == null
-            || candidate.Record == null
-            || !candidate.Record.HasData
-            || candidate.Record.IsMirror
-            || candidate.Record.MirrorOfIndex.HasValue)
-        {
-            return false;
-        }
-
-        return candidate.Record.NumSprites <= 1
-            && candidate.Record.BitmapId == baseImage.Record.BitmapId
-            && candidate.Record.GroupIndex == baseImage.Record.GroupIndex
-            && string.Equals(candidate.GroupName, baseImage.GroupName, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(candidate.SubgroupName, baseImage.SubgroupName, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(candidate.Source555Name, baseImage.Source555Name, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsOverlayAnimationFrameFromSpriteCountCompatible(ImageEntry baseImage, ImageEntry candidate)
-    {
-        if (!IsOverlaySpriteCountBaseCandidate(baseImage)
-            || candidate == null
-            || candidate.Record == null
-            || !candidate.Record.HasData
-            || candidate.Record.IsMirror
-            || candidate.Record.MirrorOfIndex.HasValue)
-        {
-            return false;
-        }
-
-        return candidate.Record.NumSprites == 0
-            && candidate.Record.BitmapId == baseImage.Record.BitmapId
-            && candidate.Record.Width > 0
-            && candidate.Record.Height > 0;
-    }
-
-    private static bool IsAnimationFrameCompatible(ImageEntry reference, ImageEntry candidate)
-    {
-        if (reference == null || candidate == null || reference.Record == null || candidate.Record == null)
-        {
-            return false;
-        }
-
-        return reference.Record.NumSprites > 1
-            && candidate.Record.NumSprites == reference.Record.NumSprites
-            && candidate.Record.Type == reference.Record.Type
-            && candidate.Record.BitmapId == reference.Record.BitmapId
-            && string.Equals(candidate.Source555Name, reference.Source555Name, StringComparison.OrdinalIgnoreCase)
-            && IsAnimationCandidateImage(candidate);
-    }
-
-    private static bool IsTerrainAnimationFrameCompatible(ImageEntry reference, ImageEntry candidate)
-    {
-        if (reference == null || candidate == null || reference.Record == null || candidate.Record == null)
-        {
-            return false;
-        }
-
-        return candidate.Record.NumSprites == 0
-            && candidate.Record.Type == reference.Record.Type
-            && candidate.Record.BitmapId == reference.Record.BitmapId
-            && candidate.Record.Width == reference.Record.Width
-            && candidate.Record.Height == reference.Record.Height
-            && candidate.Record.GroupIndex == reference.Record.GroupIndex
-            && candidate.Record.SpeedId == reference.Record.SpeedId
-            && string.Equals(candidate.Source555Name, reference.Source555Name, StringComparison.OrdinalIgnoreCase)
-            && candidate.Record.HasData
-            && !candidate.Record.IsMirror;
-    }
-
-    private static bool IsAmbientStyleAnimationPack(SgContainer container)
-    {
-        if (container?.Bitmaps == null || container.StructuralSubgroups == null)
-        {
-            return false;
-        }
-
-        string[] names = container.Bitmaps
-            .Select(x => (x?.FileName ?? string.Empty).ToUpperInvariant())
-            .ToArray();
-        string joined = string.Join("|", names);
-        return container.StructuralSubgroups.Count >= 20
-            && joined.Contains("CARGOFLOTSAM")
-            && joined.Contains("BUBBLES")
-            && joined.Contains("HIPPO")
-            && joined.Contains("ANTELOPE");
-    }
-
-    private static bool IsTerrainStyleAnimationPack(SgContainer container)
-    {
-        if (container?.Bitmaps == null)
-        {
-            return false;
-        }
-
-        string[] names = container.Bitmaps
-            .Select(x => (x?.FileName ?? string.Empty).ToUpperInvariant())
-            .ToArray();
-        string joined = string.Join("|", names);
-        return joined.Contains("LAND1A")
-            && joined.Contains("LAND2A")
-            && joined.Contains("TRANSPORT");
-    }
-
-    private static bool IsEnemyStyleAnimationPack(SgContainer container)
-    {
-        if (container?.Bitmaps == null || container.StructuralSubgroups == null)
-        {
-            return false;
-        }
-
-        string[] names = container.Bitmaps
-            .Select(x => (x?.FileName ?? string.Empty).ToUpperInvariant())
-            .ToArray();
-        string joined = string.Join("|", names);
-        int subgroupCount = container.StructuralSubgroups.Count;
-        bool hasMissile = joined.Contains("MISS");
-        bool hasAux = joined.Contains("AUX");
-        bool hasTransport = joined.Contains("TRANSPORT");
-        bool hasWarship = joined.Contains("WARSHIP");
-        bool hasChariot = joined.Contains("CHARIOT");
-
-        if (!(hasMissile && hasAux && hasTransport && hasWarship))
-        {
-            return false;
-        }
-
-        return (names.Length == 5 && subgroupCount == 17)
-            || (names.Length == 4 && subgroupCount == 10)
-            || (hasChariot && subgroupCount >= 10);
-    }
-
-    private static Rectangle BuildPreviewAnimationBounds(IReadOnlyList<ImageEntry> frames, ImageEntry? baseImage = null)
-    {
-        IEnumerable<ImageEntry> allFrames = baseImage == null
-            ? frames ?? Array.Empty<ImageEntry>()
-            : (frames ?? Array.Empty<ImageEntry>()).Concat(new[] { baseImage });
-        List<ImageEntry> frameList = allFrames.ToList();
-        if (frameList.Count == 0)
-        {
-            return Rectangle.Empty;
-        }
-
-        Rectangle bounds = Rectangle.Empty;
-        int maxWidth = 0;
-        int maxHeight = 0;
-        foreach (ImageEntry frame in frameList)
-        {
-            if (frame == null || frame.Record == null || frame.Record.Width <= 0 || frame.Record.Height <= 0)
-            {
-                continue;
-            }
-
-            maxWidth = Math.Max(maxWidth, frame.Record.Width);
-            maxHeight = Math.Max(maxHeight, frame.Record.Height);
-            Rectangle frameBounds = new(
-                -frame.Record.SpriteOffsetX,
-                -frame.Record.SpriteOffsetY,
-                frame.Record.Width,
-                frame.Record.Height);
-
-            bounds = bounds.IsEmpty ? frameBounds : Rectangle.Union(bounds, frameBounds);
-        }
-
-        if (bounds.IsEmpty)
-        {
-            return Rectangle.Empty;
-        }
-
-        if (maxWidth > 0 && maxHeight > 0
-            && (bounds.Width > maxWidth * 3 || bounds.Height > maxHeight * 3))
-        {
-            return Rectangle.Empty;
-        }
-
-        return bounds;
-    }
-
-    private static int GetPreviewAnimationInterval(ImageEntry image)
-    {
-        if (image == null || image.Record == null)
-        {
-            return 120;
-        }
-
-        int speedId = image.Record.SpeedId;
-        if (speedId <= 0)
-        {
-            return 120;
-        }
-
-        return Math.Max(80, Math.Min(1000, 80 + speedId * 40));
     }
 
     private WriteableBitmap EnsurePreviewBitmap(int width, int height)
@@ -2070,30 +1237,32 @@ public sealed partial class SgToolView : UserControl
     private async void PreviewAnimationTimer_Tick(object? sender, object e)
     {
         ImageEntry? selectedImage = GetSelectedImage();
-        if (selectedImage == null || AnimatePreviewCheckBox.IsChecked != true || _previewAnimationFrames.Count <= 1)
+        SgAnimationPlan? plan = _previewAnimationPlan;
+        if (selectedImage == null || AnimatePreviewCheckBox.IsChecked != true || plan == null || !plan.IsAnimated)
         {
             _previewAnimationTimer.Stop();
             return;
         }
 
-        if (_previewAnimationCanReverse && _previewAnimationFrames.Count > 1)
+        int count = plan.Frames.Count;
+        if (plan.PingPong)
         {
             _previewAnimationFrameIndex += _previewAnimationDirection;
-            if (_previewAnimationFrameIndex >= _previewAnimationFrames.Count)
+            if (_previewAnimationFrameIndex >= count)
             {
-                _previewAnimationFrameIndex = Math.Max(0, _previewAnimationFrames.Count - 2);
+                _previewAnimationFrameIndex = Math.Max(0, count - 2);
                 _previewAnimationDirection = -1;
             }
             else if (_previewAnimationFrameIndex < 0)
             {
-                _previewAnimationFrameIndex = _previewAnimationFrames.Count > 1 ? 1 : 0;
+                _previewAnimationFrameIndex = count > 1 ? 1 : 0;
                 _previewAnimationDirection = 1;
             }
         }
         else
         {
             _previewAnimationFrameIndex++;
-            if (_previewAnimationFrameIndex >= _previewAnimationFrames.Count)
+            if (_previewAnimationFrameIndex >= count)
             {
                 _previewAnimationFrameIndex = 0;
             }
@@ -2101,9 +1270,8 @@ public sealed partial class SgToolView : UserControl
 
         try
         {
-            ImageEntry frame = _previewAnimationFrames[_previewAnimationFrameIndex];
-            _previewAnimationTimer.Interval = TimeSpan.FromMilliseconds(GetPreviewAnimationInterval(frame));
-            await ShowPreviewFrameAsync(selectedImage, frame, _previewAnimationFrameIndex + 1, _previewAnimationFrames.Count);
+            _previewAnimationTimer.Interval = TimeSpan.FromMilliseconds(plan.IntervalMs);
+            await ShowPreviewFrameAsync(selectedImage, plan.Frames[_previewAnimationFrameIndex], _previewAnimationFrameIndex + 1, count);
         }
         catch
         {
@@ -2584,7 +1752,9 @@ public sealed partial class SgToolView : UserControl
             "Name" => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase),
             "Group" => string.Compare(a.GroupName, b.GroupName, StringComparison.OrdinalIgnoreCase),
             "Subgroup" => string.Compare(a.SubgroupName, b.SubgroupName, StringComparison.OrdinalIgnoreCase),
-            "Type" => a.Record.Type.CompareTo(b.Record.Type),
+            "Type" => a.Record.DrawType != b.Record.DrawType
+                ? a.Record.DrawType.CompareTo(b.Record.DrawType)
+                : a.Record.Kind.CompareTo(b.Record.Kind),
             "Size" => a.Record.Width != b.Record.Width
                 ? a.Record.Width.CompareTo(b.Record.Width)
                 : a.Record.Height.CompareTo(b.Record.Height),

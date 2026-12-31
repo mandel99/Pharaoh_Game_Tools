@@ -71,18 +71,13 @@ namespace PharaohGameTools.Core
                 return false;
             }
 
-            if (image.Resolution != null && !string.IsNullOrWhiteSpace(image.Resolution.BmpNameRaw))
-            {
-                return string.Equals(image.Resolution.BmpNameRaw, "system.bmp", StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (image.Bitmap != null && string.Equals(image.Bitmap.FileName, "system.bmp", StringComparison.OrdinalIgnoreCase))
+            if (image.IsSystemImage)
             {
                 return true;
             }
 
-            return image.Resolution != null
-                && string.Equals(image.Resolution.BmpNameRaw, "system.bmp", StringComparison.OrdinalIgnoreCase);
+            var bitmapName = image.Resolution?.BmpNameRaw ?? image.Bitmap?.FileName;
+            return string.Equals(bitmapName, "system.bmp", StringComparison.OrdinalIgnoreCase);
         }
 
         public static ImportResult ApplyImport(SgContainer container, string workspaceFolder)
@@ -110,20 +105,22 @@ namespace PharaohGameTools.Core
             var result = new ImportResult();
             foreach (var entry in container.Images.OrderBy(x => x.DisplayId))
             {
-                if (entry.Record.IsMirror)
-                {
-                    continue;
-                }
-
                 string imagePath;
                 if (!importedFilesById.TryGetValue(GetSgImageId(entry), out imagePath) || !File.Exists(imagePath))
                 {
                     continue;
                 }
 
+                var blocker = SgArchive.GetReplaceBlocker(container, entry);
+                if (blocker != null)
+                {
+                    continue;
+                }
+
+                var expected = SgArchive.GetImageSize(container, entry.Record);
                 using (var source = new Bitmap(imagePath))
                 {
-                    if (source.Width != entry.Record.Width || source.Height != entry.Record.Height)
+                    if (source.Width != expected.Item1 || source.Height != expected.Item2)
                     {
                         result.SizeMismatchCount++;
                         result.Messages.Add(string.Format(
@@ -132,14 +129,14 @@ namespace PharaohGameTools.Core
                             Path.GetFileName(imagePath),
                             source.Width,
                             source.Height,
-                            entry.Record.Width,
-                            entry.Record.Height));
+                            expected.Item1,
+                            expected.Item2));
                         continue;
                     }
 
                     using (var original = ImagingCodec.DecodeImage(container, entry))
                     {
-                        if (BitmapsEqual(source, original))
+                        if (ImagingCodec.LookTheSame(source, original))
                         {
                             continue;
                         }
@@ -169,32 +166,6 @@ namespace PharaohGameTools.Core
         private static int GetSgImageId(ImageEntry image)
         {
             return image == null || image.Record == null ? 0 : image.Record.Index + 1;
-        }
-
-        private static bool BitmapsEqual(Bitmap left, Bitmap right)
-        {
-            if (left == null || right == null)
-            {
-                return false;
-            }
-
-            if (left.Width != right.Width || left.Height != right.Height)
-            {
-                return false;
-            }
-
-            for (var y = 0; y < left.Height; y++)
-            {
-                for (var x = 0; x < left.Width; x++)
-                {
-                    if (left.GetPixel(x, y) != right.GetPixel(x, y))
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
         }
     }
 }

@@ -302,6 +302,7 @@
                     <TextBlock
                         x:Name="PackageInfoTextBlock"
                         Text="Package:"
+                        TextWrapping="WrapWholeWords"
                         FontWeight="SemiBold" />
 
                     <Border

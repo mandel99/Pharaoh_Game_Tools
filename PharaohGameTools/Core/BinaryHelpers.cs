@@ -58,18 +58,13 @@ namespace PharaohGameTools.Core
             return builder.ToString();
         }
 
+        /// <summary>Byte offset of a record's pixels in its .555 file (external offsets are stored plus one).</summary>
         public static int DataStart(ImageRecord record)
         {
-            if (record == null)
-            {
-                throw new ArgumentNullException(nameof(record));
-            }
-
-            return record.Flags != null && record.Flags.Length > 0 && record.Flags[0] != 0
-                ? checked((int)record.Offset - 1)
-                : checked((int)record.Offset);
+            return checked((int)SgArchive.DataStart(record));
         }
 
+        /// <summary>The unused record 0 of an .sg3 file, or a record without any data.</summary>
         public static bool IsDummyRecord(ImageRecord record)
         {
             return record != null
@@ -79,7 +74,8 @@ namespace PharaohGameTools.Core
                 && record.UncompressedLength == 0
                 && record.Width == 0
                 && record.Height == 0
-                && record.Type == 0;
+                && record.DrawType == 0
+                && !record.IsFullyCompressed;
         }
 
         public static byte[] Slice(byte[] data, int offset, int length)

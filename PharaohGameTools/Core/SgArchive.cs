@@ -1,29 +1,42 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 
 namespace PharaohGameTools.Core
 {
+    /// <summary>
+    /// Reads and writes .sg3 sprite libraries and their .555 pixel files the way the game does
+    /// (LostTomb game/assets/SpriteLibraryRead.c and web/js/assets/sg3.js).
+    /// </summary>
     internal static class SgArchive
     {
+        private const string SystemBitmapName = "system.bmp";
+
         public static SgContainer LoadFromSg3(string sg3Path, string sourceDirectory)
+        {
+            var bytes = File.ReadAllBytes(sg3Path);
+            var directory = string.IsNullOrEmpty(sourceDirectory) ? Path.GetDirectoryName(sg3Path) : sourceDirectory;
+            return LoadFromSg3Bytes(bytes, sg3Path, directory);
+        }
+
+        internal static SgContainer LoadFromSg3Bytes(byte[] bytes, string sg3Path, string sourceDirectory)
         {
             var container = new SgContainer
             {
                 DisplayName = Path.GetFileName(sg3Path),
                 SourcePath = sg3Path,
                 SourceDirectory = sourceDirectory,
-                Sg3Bytes = File.ReadAllBytes(sg3Path)
+                Sg3Bytes = bytes
             };
 
-            container.Header = ReadHeader(container.Sg3Bytes);
+            container.Header = ReadHeader(bytes);
             ReadBitmapRecords(container);
             ReadImageRecords(container);
-            BuildStructuralSubgroups(container);
             ReadTrailingGroupNames(container);
             Index555Files(container, sourceDirectory);
+            IdentifyLibrary(container);
+            BuildGroups(container);
             BuildImageEntries(container);
             return container;
         }
@@ -50,8 +63,7 @@ namespace PharaohGameTools.Core
                 FolderName = BinaryHelpers.SanitizeFolderName(Path.GetFileNameWithoutExtension(filePath)),
                 Source555Name = Path.GetFileName(filePath),
                 Width = (uint)size.Item1,
-                Height = (uint)size.Item2,
-                IsExternal = false,
+                Height = (uint)size.Item2
             };
             container.Bitmaps.Add(bitmap);
             var record = new ImageRecord
@@ -62,15 +74,17 @@ namespace PharaohGameTools.Core
                 UncompressedLength = (uint)bytes.Length,
                 Width = (short)size.Item1,
                 Height = (short)size.Item2,
-                Type = 1,
-                Flags = new byte[4],
+                DrawType = 1,
                 BitmapId = 0
             };
             container.Records.Add(record);
             container.BitmapByRecordIndex[0] = bitmap;
-            container.SourcePathByBitmapId[0] = filePath;
             container.SourceBytes[filePath] = bytes;
-            container.Images.Add(new ImageEntry(container, record, bitmap));
+            container.Images.Add(new ImageEntry(container, record, bitmap)
+            {
+                SourcePath = filePath,
+                Expected555Name = Path.GetFileName(filePath)
+            });
             return container;
         }
 
@@ -96,130 +110,309 @@ namespace PharaohGameTools.Core
             return bytes;
         }
 
+        /// <summary>Path of the .555 file that holds the pixels the record draws (the linked image's for a mirrored record).</summary>
         internal static string GetResolvedSourcePath(SgContainer container, int recordIndex)
         {
-            return ResolveSourcePath(container, recordIndex);
+            var data = GetDataRecord(container, container.Records[recordIndex]);
+            return data == null ? null : GetOwnSourcePath(container, data);
+        }
+
+        /// <summary>Byte offset of a record's pixels in its .555 file: external offsets are stored plus one.</summary>
+        public static long DataStart(ImageRecord record)
+        {
+            if (record == null)
+            {
+                throw new ArgumentNullException(nameof(record));
+            }
+
+            return record.IsExternal ? (long)Math.Max(record.Offset, 1u) - 1 : record.Offset;
+        }
+
+        /// <summary>The record whose pixels a record draws: itself, or the image a mirrored record links to.</summary>
+        public static ImageRecord GetDataRecord(SgContainer container, ImageRecord record)
+        {
+            if (container == null || record == null)
+            {
+                return null;
+            }
+
+            if (!record.IsMirror)
+            {
+                return record;
+            }
+
+            var linked = record.MirrorOfIndex;
+            if (!linked.HasValue || linked.Value <= 0 || linked.Value >= container.Records.Count)
+            {
+                return null;
+            }
+
+            var target = container.Records[linked.Value];
+            return target.IsMirror ? null : target;
+        }
+
+        /// <summary>Decodes an image as the game draws it (mirrored records follow their link and are flipped).</summary>
+        public static SgDecodedImage DecodeOriginal(SgContainer container, int recordIndex)
+        {
+            var record = container.Records[recordIndex];
+            var data = GetDataRecord(container, record);
+            if (data == null)
+            {
+                throw new InvalidOperationException(string.Format(
+                    "Image {0} is mirrored from image {1}, which does not exist.",
+                    record.Index,
+                    record.Index + record.InvertOffset));
+            }
+
+            SgDecodedImage decoded;
+            if (data.Kind == SgImageKind.Empty)
+            {
+                decoded = SgImageCodec.Decode(data, new byte[0], 0);
+            }
+            else
+            {
+                var path = container.IsLoose555 ? container.SourcePath : GetOwnSourcePath(container, data);
+                if (string.IsNullOrEmpty(path))
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "The pixel file {0} was not found next to the SG3 file.",
+                        Get555Name(container, data) ?? "(unknown)"));
+                }
+
+                var bytes = GetSourceBytes(container, path);
+                var start = DataStart(data);
+                if (start >= bytes.Length && data.Length > 0)
+                {
+                    throw new InvalidDataException(string.Format(
+                        "The pixels of image {0} start at byte {1}, past the end of {2}.",
+                        data.Index,
+                        start,
+                        Path.GetFileName(path)));
+                }
+
+                decoded = SgImageCodec.Decode(data, bytes, (int)Math.Min(start, bytes.Length), !container.IsLoose555);
+            }
+
+            return ReferenceEquals(data, record) ? decoded : SgImageCodec.Mirror(decoded);
+        }
+
+        /// <summary>Why an image cannot be replaced, or null when it can.</summary>
+        public static string GetReplaceBlocker(SgContainer container, ImageEntry entry)
+        {
+            if (container == null || entry == null || entry.Record == null)
+            {
+                return "No image is selected.";
+            }
+
+            var record = entry.Record;
+            if (record.IsMirror)
+            {
+                return string.Format(
+                    "Image {0} draws image {1} mirrored. Replace image {1} instead.",
+                    record.Index,
+                    record.Index + record.InvertOffset);
+            }
+
+            if (record.Kind == SgImageKind.Empty)
+            {
+                return "The game does not draw this image, so it has no pixels to replace.";
+            }
+
+            if (container.GameSkipsSystemImages && entry.IsSystemImage)
+            {
+                return "The game skips the system images of this library (and the first 0x992E bytes of its .555 file), so they cannot be changed here.";
+            }
+
+            if (!container.IsLoose555 && string.IsNullOrEmpty(GetOwnSourcePath(container, record)))
+            {
+                return string.Format("The pixel file {0} was not found next to the SG3 file.", Get555Name(container, record) ?? "(unknown)");
+            }
+
+            return null;
+        }
+
+        /// <summary>Width and height a replacement for the image must have (the decoded size).</summary>
+        public static Tuple<int, int> GetImageSize(SgContainer container, ImageRecord record)
+        {
+            var data = GetDataRecord(container, record) ?? record;
+            var width = SgImageLayout.DecodedWidth(data) + (ReferenceEquals(data, record) ? 0 : 1);
+            return Tuple.Create(width, SgImageLayout.DecodedHeight(data));
+        }
+
+        /// <summary>
+        /// Encodes a replacement of an image; null when the replacement looks the same as the stored image.
+        /// </summary>
+        public static SgEncodedImage EncodeReplacement(SgContainer container, ImageEntry entry, SgPixels replacement)
+        {
+            var blocker = GetReplaceBlocker(container, entry);
+            if (blocker != null)
+            {
+                throw new InvalidOperationException(blocker);
+            }
+
+            SgDecodedImage original = null;
+            try
+            {
+                original = DecodeOriginal(container, entry.Record.Index);
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is InvalidOperationException || ex is IOException)
+            {
+                original = null;
+            }
+
+            if (original != null && entry.Record.AlphaLength == 0 && SgImageCodec.LookTheSame(original.Composite, replacement))
+            {
+                return null;
+            }
+
+            return SgImageCodec.Encode(entry.Record, replacement, original, !container.IsLoose555);
         }
 
         public static SaveResult SaveContainer(SgContainer container, string outputDirectory)
         {
-            if (container.IsLoose555)
-            {
-                return SaveLoose555(container, outputDirectory);
-            }
-
-            return SaveSg3(container, outputDirectory);
+            return SaveContainer(container, outputDirectory, x => x.ReplacementBitmap == null ? null : ImagingCodec.ToPixels(x.ReplacementBitmap));
         }
 
-        private static SaveResult SaveLoose555(SgContainer container, string outputDirectory)
+        /// <summary>Saves with the replacement pixels <paramref name="replacementPixels"/> gives (null keeps an image).</summary>
+        internal static SaveResult SaveContainer(SgContainer container, string outputDirectory, Func<ImageEntry, SgPixels> replacementPixels)
+        {
+            if (container.IsLoose555)
+            {
+                return SaveLoose555(container, outputDirectory, replacementPixels);
+            }
+
+            return SaveSg3(container, outputDirectory, replacementPixels);
+        }
+
+        private static SaveResult SaveLoose555(SgContainer container, string outputDirectory, Func<ImageEntry, SgPixels> replacementPixels)
         {
             Directory.CreateDirectory(outputDirectory);
             var result = new SaveResult();
             var entry = container.Images[0];
-            byte[] bytes;
-            if (entry.ReplacementBitmap == null)
+            var bytes = container.Loose555Bytes;
+            var replacement = replacementPixels(entry);
+            if (replacement != null)
             {
-                bytes = container.Loose555Bytes;
-            }
-            else
-            {
-                var highBitMode = ImagingCodec.DetectHighBitMode(container.Loose555Bytes);
-                bytes = ImagingCodec.EncodeRaw555(entry.ReplacementBitmap, highBitMode, false);
+                var original = SgImageCodec.Decode(entry.Record, container.Loose555Bytes, 0, false).Composite;
+                if (replacement.Width != original.Width || replacement.Height != original.Height)
+                {
+                    throw new InvalidOperationException(string.Format("Image size must be {0}x{1}.", original.Width, original.Height));
+                }
+
+                bytes = SgImageCodec.EncodeRaw(replacement, original, false);
             }
 
             var outPath = Path.Combine(outputDirectory, Path.GetFileName(container.SourcePath));
             File.WriteAllBytes(outPath, bytes);
             result.WrittenFiles.Add(outPath);
+            container.HasPendingChanges = false;
             return result;
         }
 
-        private static SaveResult SaveSg3(SgContainer container, string outputDirectory)
+        /// <summary>
+        /// Writes the .sg3 file and the .555 files of a library. The game ignores the stored offsets of internal
+        /// images and reads them one after another from byte 4 of the library's .555 file in record order
+        /// (SpriteLibraryRead), so an internal .555 file laid out that way is rebuilt in that order. External
+        /// images, and an internal file with any other layout, keep every other image's bytes in place: a
+        /// replacement that fits is written over its old bytes, a larger one is appended.
+        /// </summary>
+        private static SaveResult SaveSg3(SgContainer container, string outputDirectory, Func<ImageEntry, SgPixels> replacementPixels)
         {
             Directory.CreateDirectory(outputDirectory);
             var result = new SaveResult();
-            var updatedRecords = container.Records.Select(CloneRecord).ToList();
-            var rebuiltSources = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-            var entriesBySourcePath = BuildEntriesBySourcePath(container);
 
-            foreach (var sourcePair in container.SourceBytes)
+            var replacements = new Dictionary<int, SgEncodedImage>();
+            foreach (var entry in container.Images)
             {
-                var sourcePath = sourcePair.Key;
-                var original = GetSourceBytes(container, sourcePath);
-                List<ImageEntry> records;
-                if (!entriesBySourcePath.TryGetValue(sourcePath, out records) || records.Count == 0)
+                var pixels = entry == null || entry.Record == null ? null : replacementPixels(entry);
+                if (pixels == null)
                 {
-                    rebuiltSources[sourcePath] = original;
                     continue;
                 }
 
-                var rebuilt = new List<byte>(original.Length);
-                var firstStart = BinaryHelpers.DataStart(records[0].Record);
-                AppendSlice(rebuilt, original, 0, firstStart);
-
-                for (var i = 0; i < records.Count; i++)
+                var encoded = EncodeReplacement(container, entry, pixels);
+                if (encoded != null)
                 {
-                    var entry = records[i];
-                    var record = entry.Record;
-                    byte[] blob;
-                    uint newColorLength = record.Length;
-                    uint newAlphaLength = record.AlphaLength;
-                    if (entry.ReplacementBitmap == null)
-                    {
-                        blob = GetOriginalBlobWithAlpha(container, record);
-                    }
-                    else
-                    {
-                        blob = BuildReplacementBlob(container, entry, out newColorLength, out newAlphaLength);
-                    }
+                    replacements[entry.Record.Index] = encoded;
+                }
+            }
 
-                    updatedRecords[record.Index].Offset = (uint)(rebuilt.Count + (record.Flags != null && record.Flags.Length > 0 && record.Flags[0] != 0 ? 1 : 0));
-                    updatedRecords[record.Index].Length = newColorLength;
-                    updatedRecords[record.Index].AlphaLength = newAlphaLength;
-                    updatedRecords[record.Index].AlphaOffset = newAlphaLength > 0 ? updatedRecords[record.Index].Offset + newColorLength : 0;
-                    rebuilt.AddRange(blob);
-
-                    if (i < records.Count - 1)
-                    {
-                        var currentEnd = BinaryHelpers.DataStart(record) + checked((int)record.Length + (int)record.AlphaLength);
-                        var nextStart = BinaryHelpers.DataStart(records[i + 1].Record);
-                        if (nextStart > currentEnd)
-                        {
-                            AppendSlice(rebuilt, original, currentEnd, nextStart - currentEnd);
-                        }
-                    }
+            var updated = container.Records.Select(CloneRecord).ToList();
+            var recordsByFile = new Dictionary<string, List<ImageRecord>>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 1; i < container.Records.Count; i++)
+            {
+                var record = container.Records[i];
+                var path = GetOwnSourcePath(container, record);
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
                 }
 
-                var last = records[records.Count - 1].Record;
-                var tailStart = BinaryHelpers.DataStart(last) + checked((int)last.Length + (int)last.AlphaLength);
-                if (tailStart < original.Length)
+                List<ImageRecord> list;
+                if (!recordsByFile.TryGetValue(path, out list))
                 {
-                    AppendSlice(rebuilt, original, tailStart, original.Length - tailStart);
+                    list = new List<ImageRecord>();
+                    recordsByFile[path] = list;
                 }
 
-                rebuiltSources[sourcePath] = rebuilt.ToArray();
+                list.Add(record);
+            }
+
+            var internalPath = Resolve555(container, Internal555Name(container));
+            var outputs = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in recordsByFile)
+            {
+                var path = pair.Key;
+                var records = pair.Value;
+                if (!records.Any(x => replacements.ContainsKey(x.Index)))
+                {
+                    outputs[path] = null;
+                    continue;
+                }
+
+                var original = GetSourceBytes(container, path);
+                var isInternal = internalPath != null && string.Equals(path, internalPath, StringComparison.OrdinalIgnoreCase);
+                if (isInternal && !records.Any(x => x.IsExternal) && IsSequentialLayout(records, original.Length))
+                {
+                    outputs[path] = RebuildSequential(original, records, replacements, updated);
+                }
+                else
+                {
+                    outputs[path] = RelocateInPlace(original, records, replacements, updated);
+                }
             }
 
             var updatedSg3 = (byte[])container.Sg3Bytes.Clone();
-            var recordTableOffset = SgConstants.HeaderSize + (SgConstants.MaxBitmapRecords * SgConstants.BitmapRecordSize);
-            var hasAlpha = container.Header.Version >= 0xD6;
-            var recordSize = hasAlpha ? 72 : 64;
-            for (var i = 0; i < updatedRecords.Count; i++)
+            var recordSize = RecordSize(container.Header);
+            var hasAlpha = recordSize == SgConstants.AlphaImageRecordSize;
+            for (var i = 1; i < updated.Count; i++)
             {
-                var rec = updatedRecords[i];
-                var pos = recordTableOffset + (i * recordSize);
-                WriteUInt32(updatedSg3, pos + 0, rec.Offset);
-                WriteUInt32(updatedSg3, pos + 4, rec.Length);
-                WriteUInt32(updatedSg3, pos + 8, rec.UncompressedLength);
-                WriteInt32(updatedSg3, pos + 16, rec.InvertOffset);
-                WriteInt16(updatedSg3, pos + 20, rec.Width);
-                WriteInt16(updatedSg3, pos + 22, rec.Height);
-                WriteUInt16(updatedSg3, pos + 50, rec.Type);
-                Buffer.BlockCopy(rec.Flags ?? new byte[4], 0, updatedSg3, pos + 52, 4);
-                updatedSg3[pos + 56] = rec.BitmapId;
+                var before = container.Records[i];
+                var rec = updated[i];
+                if (before.Offset == rec.Offset && before.Length == rec.Length && before.UncompressedLength == rec.UncompressedLength
+                    && before.AlphaOffset == rec.AlphaOffset && before.AlphaLength == rec.AlphaLength)
+                {
+                    continue;
+                }
+
+                var pos = RecordTableOffset + (i * recordSize);
+                WriteUInt32(updatedSg3, pos + 0x00, rec.Offset);
+                WriteUInt32(updatedSg3, pos + 0x04, rec.Length);
+                WriteUInt32(updatedSg3, pos + 0x08, rec.UncompressedLength);
                 if (hasAlpha)
                 {
-                    WriteUInt32(updatedSg3, pos + 64, rec.AlphaOffset);
-                    WriteUInt32(updatedSg3, pos + 68, rec.AlphaLength);
+                    WriteUInt32(updatedSg3, pos + 0x40, rec.AlphaOffset);
+                    WriteUInt32(updatedSg3, pos + 0x44, rec.AlphaLength);
+                }
+            }
+
+            byte[] rebuiltInternal;
+            if (internalPath != null && outputs.TryGetValue(internalPath, out rebuiltInternal) && rebuiltInternal != null)
+            {
+                var originalInternal = GetSourceBytes(container, internalPath);
+                if (container.Header.FileSize555 == (uint)originalInternal.Length)
+                {
+                    WriteUInt32(updatedSg3, 32, (uint)rebuiltInternal.Length);
                 }
             }
 
@@ -227,10 +420,21 @@ namespace PharaohGameTools.Core
             File.WriteAllBytes(sg3Out, updatedSg3);
             result.WrittenFiles.Add(sg3Out);
 
-            foreach (var sourcePair in rebuiltSources)
+            foreach (var pair in outputs)
             {
-                var outPath = Path.Combine(outputDirectory, Path.GetFileName(sourcePair.Key));
-                File.WriteAllBytes(outPath, sourcePair.Value);
+                var outPath = Path.Combine(outputDirectory, Path.GetFileName(pair.Key));
+                if (pair.Value == null)
+                {
+                    if (!SamePath(outPath, pair.Key) && File.Exists(pair.Key))
+                    {
+                        File.Copy(pair.Key, outPath, true);
+                        result.WrittenFiles.Add(outPath);
+                    }
+
+                    continue;
+                }
+
+                File.WriteAllBytes(outPath, pair.Value);
                 result.WrittenFiles.Add(outPath);
             }
 
@@ -238,415 +442,567 @@ namespace PharaohGameTools.Core
             return result;
         }
 
-        private static Dictionary<string, List<ImageEntry>> BuildEntriesBySourcePath(SgContainer container)
+        /// <summary>True when every internal record with pixels starts where the game's running cursor puts it.</summary>
+        internal static bool IsSequentialLayout(List<ImageRecord> records, int fileLength)
         {
-            var entriesBySourcePath = new Dictionary<string, List<ImageEntry>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in container.Images)
+            long cursor = SgConstants.PixelDataStart;
+            foreach (var record in records)
             {
-                if (entry == null || entry.Record == null || entry.Record.IsMirror || !entry.Record.HasData)
+                if (record.IsExternal)
                 {
                     continue;
                 }
 
-                var sourcePath = ResolveSourcePath(container, entry.Record.Index);
-                if (string.IsNullOrEmpty(sourcePath))
+                var span = (long)record.Length + record.AlphaLength;
+                if (span > 0 && record.Offset != cursor)
+                {
+                    return false;
+                }
+
+                cursor += span;
+            }
+
+            return cursor <= fileLength;
+        }
+
+        private static byte[] RebuildSequential(byte[] original, List<ImageRecord> records, Dictionary<int, SgEncodedImage> replacements, List<ImageRecord> updated)
+        {
+            var output = new MemoryStream(original.Length + 1024);
+            output.Write(original, 0, Math.Min(original.Length, SgConstants.PixelDataStart));
+            long oldCursor = SgConstants.PixelDataStart;
+            foreach (var record in records)
+            {
+                if (record.IsExternal)
                 {
                     continue;
                 }
 
-                List<ImageEntry> entries;
-                if (!entriesBySourcePath.TryGetValue(sourcePath, out entries))
+                var oldSpan = (long)record.Length + record.AlphaLength;
+                var newOffset = output.Length;
+                var target = updated[record.Index];
+                SgEncodedImage encoded;
+                if (replacements.TryGetValue(record.Index, out encoded))
                 {
-                    entries = new List<ImageEntry>();
-                    entriesBySourcePath[sourcePath] = entries;
+                    WriteReplacement(output, encoded, target);
+                }
+                else
+                {
+                    output.Write(original, (int)oldCursor, (int)oldSpan);
                 }
 
-                entries.Add(entry);
-            }
-
-            foreach (var pair in entriesBySourcePath)
-            {
-                pair.Value.Sort((left, right) => BinaryHelpers.DataStart(left.Record).CompareTo(BinaryHelpers.DataStart(right.Record)));
-            }
-
-            return entriesBySourcePath;
-        }
-
-        private static void AppendSlice(List<byte> target, byte[] source, int offset, int length)
-        {
-            if (target == null)
-            {
-                throw new ArgumentNullException(nameof(target));
-            }
-
-            if (source == null || length <= 0)
-            {
-                return;
-            }
-
-            var slice = BinaryHelpers.Slice(source, offset, length);
-            target.AddRange(slice);
-        }
-
-        private static byte[] BuildReplacementBlob(SgContainer container, ImageEntry entry, out uint colorLength, out uint alphaLength)
-        {
-            var colorBlob = ImagingCodec.EncodeImageForRecord(container, entry, entry.ReplacementBitmap);
-            colorLength = (uint)colorBlob.Length;
-            if (entry.Record.AlphaLength == 0)
-            {
-                alphaLength = 0;
-                return colorBlob;
-            }
-
-            using (var original = ImagingCodec.DecodeOriginalImage(container, entry.Record.Index))
-            {
-                var alphaBlob = ImagingCodec.EncodeAlphaStream(original, entry.ReplacementBitmap);
-                alphaLength = (uint)alphaBlob.Length;
-                var blob = new byte[colorBlob.Length + alphaBlob.Length];
-                Buffer.BlockCopy(colorBlob, 0, blob, 0, colorBlob.Length);
-                Buffer.BlockCopy(alphaBlob, 0, blob, colorBlob.Length, alphaBlob.Length);
-                return blob;
-            }
-        }
-
-        private static string ResolveSourcePath(SgContainer container, int recordIndex)
-        {
-            BitmapRecord bitmap;
-            if (container.BitmapByRecordIndex.TryGetValue(recordIndex, out bitmap) && bitmap != null)
-            {
-                string path;
-                if (container.SourcePathByBitmapId.TryGetValue(bitmap.Id, out path))
+                if (oldSpan > 0 || record.Offset == oldCursor)
                 {
-                    return path;
+                    target.Offset = (uint)newOffset;
                 }
 
-                path = ResolveSourcePath(container, bitmap, container.Records[recordIndex]);
-                if (!string.IsNullOrEmpty(path))
+                if (record.AlphaLength > 0 && record.AlphaOffset == record.Offset + record.Length)
                 {
-                    return path;
+                    target.AlphaOffset = target.Offset + target.Length;
+                }
+
+                oldCursor += oldSpan;
+            }
+
+            if (oldCursor < original.Length)
+            {
+                output.Write(original, (int)oldCursor, (int)(original.Length - oldCursor));
+            }
+
+            return output.ToArray();
+        }
+
+        private static byte[] RelocateInPlace(byte[] original, List<ImageRecord> records, Dictionary<int, SgEncodedImage> replacements, List<ImageRecord> updated)
+        {
+            var output = new MemoryStream(original.Length + 1024);
+            output.Write(original, 0, original.Length);
+            foreach (var record in records)
+            {
+                SgEncodedImage encoded;
+                if (!replacements.TryGetValue(record.Index, out encoded))
+                {
+                    continue;
+                }
+
+                var start = DataStart(record);
+                var oldSpan = (long)record.Length + record.AlphaLength;
+                var newSpan = (long)encoded.Pixels.Length + (encoded.Alpha == null ? 0 : encoded.Alpha.Length);
+                var shared = records.Any(other => other.Index != record.Index && Overlaps(other, start, oldSpan));
+                var target = updated[record.Index];
+                long position;
+                if (!shared && newSpan <= oldSpan && start + oldSpan <= original.Length)
+                {
+                    position = start;
+                    output.Position = start;
+                    WriteReplacement(output, encoded, target);
+                    var padding = new byte[oldSpan - newSpan];
+                    output.Write(padding, 0, padding.Length);
+                }
+                else
+                {
+                    position = output.Length;
+                    output.Position = position;
+                    WriteReplacement(output, encoded, target);
+                }
+
+                target.Offset = (uint)(position + (record.IsExternal ? 1 : 0));
+                if (target.AlphaLength > 0)
+                {
+                    target.AlphaOffset = target.Offset + target.Length;
                 }
             }
 
-            var record = container.Records[recordIndex];
-            string fallback;
-            if (container.SourcePathByBitmapId.TryGetValue(record.BitmapId, out fallback))
-            {
-                return fallback;
-            }
-
-            bitmap = container.Bitmaps.FirstOrDefault(x => x.Id == record.BitmapId);
-            return bitmap == null ? null : ResolveSourcePath(container, bitmap, record);
+            return output.ToArray();
         }
 
-        private static byte[] GetOriginalBlobWithAlpha(SgContainer container, ImageRecord record)
+        private static void WriteReplacement(Stream output, SgEncodedImage encoded, ImageRecord target)
         {
-            var sourcePath = ResolveSourcePath(container, record.Index);
-            if (string.IsNullOrEmpty(sourcePath))
+            output.Write(encoded.Pixels, 0, encoded.Pixels.Length);
+            target.Length = (uint)encoded.Pixels.Length;
+            if (encoded.IsometricTopBytes.HasValue)
             {
-                return Array.Empty<byte>();
+                target.UncompressedLength = encoded.IsometricTopBytes.Value;
             }
 
-            var sourceBytes = GetSourceBytes(container, sourcePath);
-            var start = BinaryHelpers.DataStart(record);
-            var length = checked((int)record.Length + (int)record.AlphaLength);
-            return BinaryHelpers.Slice(sourceBytes, start, length);
+            if (encoded.Alpha != null)
+            {
+                output.Write(encoded.Alpha, 0, encoded.Alpha.Length);
+                target.AlphaLength = (uint)encoded.Alpha.Length;
+            }
+        }
+
+        private static bool Overlaps(ImageRecord record, long start, long length)
+        {
+            var otherLength = (long)record.Length + record.AlphaLength;
+            if (otherLength <= 0 || length <= 0)
+            {
+                return false;
+            }
+
+            var otherStart = DataStart(record);
+            return otherStart < start + length && start < otherStart + otherLength;
+        }
+
+        private static bool SamePath(string left, string right)
+        {
+            try
+            {
+                return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+            {
+                return false;
+            }
+        }
+
+        private static string Internal555Name(SgContainer container)
+        {
+            return ChangeExtension(Path.GetFileName(container.SourcePath), ".555");
+        }
+
+        /// <summary>File name of the .555 file the record's own pixels live in.</summary>
+        internal static string Get555Name(SgContainer container, ImageRecord record)
+        {
+            if (container == null || record == null)
+            {
+                return null;
+            }
+
+            if (container.IsLoose555)
+            {
+                return Path.GetFileName(container.SourcePath);
+            }
+
+            if (!record.IsExternal)
+            {
+                return Internal555Name(container);
+            }
+
+            return record.BitmapId < container.Bitmaps.Count
+                ? ChangeExtension(container.Bitmaps[record.BitmapId].FileName, ".555")
+                : null;
+        }
+
+        private static string GetOwnSourcePath(SgContainer container, ImageRecord record)
+        {
+            if (container.IsLoose555)
+            {
+                return container.SourcePath;
+            }
+
+            return Resolve555(container, Get555Name(container, record));
+        }
+
+        private static string Resolve555(SgContainer container, string fileName)
+        {
+            if (container == null || string.IsNullOrEmpty(fileName))
+            {
+                return null;
+            }
+
+            string path;
+            return container.Available555Files.TryGetValue(fileName, out path) ? path : null;
         }
 
         private static void BuildImageEntries(SgContainer container)
         {
-            foreach (var record in container.Records)
+            for (var i = 1; i < container.Records.Count; i++)
             {
-                if (BinaryHelpers.IsDummyRecord(record))
-                {
-                    continue;
-                }
-
-                var bitmap = GetBitmapForRecord(container, record);
+                var record = container.Records[i];
+                var bitmap = record.BitmapId < container.Bitmaps.Count
+                    ? container.Bitmaps[record.BitmapId]
+                    : CreateMissingBitmap(record);
                 container.BitmapByRecordIndex[record.Index] = bitmap;
 
-                var sourcePath = ResolveSourcePath(container, bitmap, record);
-                if (!string.IsNullOrEmpty(sourcePath))
-                {
-                    bitmap.Source555Name = Path.GetFileName(sourcePath);
-                    container.SourcePathByBitmapId[bitmap.Id] = sourcePath;
-                }
-
+                var data = GetDataRecord(container, record);
                 var entry = new ImageEntry(container, record, bitmap)
                 {
-                    Resolution = ResolveImageName(container, record, bitmap)
+                    Group = FindGroup(container, record.Index),
+                    Expected555Name = data == null ? null : Get555Name(container, data),
+                    SourcePath = data == null ? null : GetOwnSourcePath(container, data)
                 };
+                entry.IsSystemImage = entry.Group != null && entry.Group.IsSystemBlock;
+                entry.Resolution = ResolveImageName(container, entry);
                 container.Images.Add(entry);
             }
         }
 
-        private static BitmapRecord GetBitmapForRecord(SgContainer container, ImageRecord record)
+        private static BitmapRecord CreateMissingBitmap(ImageRecord record)
         {
-            if (container == null || container.Bitmaps.Count == 0)
+            var name = "bitmap_" + record.BitmapId.ToString("D3");
+            return new BitmapRecord
             {
-                return CreateDefaultBitmap(record);
-            }
-
-            var subgroupBitmap = TryGetFixedEnemyBitmap(container, record);
-            if (subgroupBitmap != null)
-            {
-                return subgroupBitmap;
-            }
-
-            if (record != null)
-            {
-                var explicitBitmap = container.Bitmaps.FirstOrDefault(x =>
-                    (x.StartIndex > 0 && x.EndIndex >= x.StartIndex && record.Index >= x.StartIndex && record.Index <= x.EndIndex) ||
-                    (x.StartIndex > 0 && x.NumImages > 0 && record.Index >= x.StartIndex && record.Index < x.StartIndex + x.NumImages));
-                if (explicitBitmap != null)
-                {
-                    return explicitBitmap;
-                }
-            }
-
-            var headerMappedBitmap = TryGetHeaderMappedBitmap(container, record);
-            if (headerMappedBitmap != null)
-            {
-                return headerMappedBitmap;
-            }
-
-            if (record != null && record.BitmapId < container.Bitmaps.Count)
-            {
-                return container.Bitmaps[record.BitmapId];
-            }
-
-            return CreateDefaultBitmap(record);
+                Id = record.BitmapId,
+                FileName = name,
+                FolderName = name,
+                UseDefaultSource555 = true
+            };
         }
 
-        private static ImageNameResolution ResolveImageName(SgContainer container, ImageRecord record, BitmapRecord bitmap)
+        private static StructuralSubgroup FindGroup(SgContainer container, int imageIndex)
         {
-            var subgroup = FindStructuralSubgroup(container, record);
-            var bmpNameRaw = GetBmpNameRaw(container, record);
-            var tailName = subgroup == null ? null : subgroup.ExplicitTailName;
-            var defaultGroupName = subgroup == null ? "group_0" : "group_" + subgroup.PhysicalOrder;
-            var defaultSubgroupName = subgroup == null
-                ? "group_0__seq00"
-                : string.Format("slot_{0:D3}__seq{1:D2}", subgroup.SlotIndex, subgroup.PhysicalOrder);
+            StructuralSubgroup matched = null;
+            foreach (var group in container.StructuralSubgroups)
+            {
+                if (imageIndex < group.StartImage)
+                {
+                    break;
+                }
+
+                matched = group;
+            }
+
+            return matched != null && imageIndex <= matched.EndImage ? matched : null;
+        }
+
+        /// <summary>
+        /// Names an image: the tail name table, the hand-made profiles of SprMain, SprMain2 and SprAmbient, the
+        /// game's image tag of the group (when the library defines exactly the tags of its slot), the enemy
+        /// library layout, and finally the source bitmap and the group number.
+        /// </summary>
+        private static ImageNameResolution ResolveImageName(SgContainer container, ImageEntry entry)
+        {
+            var record = entry.Record;
+            var group = entry.Group;
+            var bitmapName = entry.Bitmap?.FileName ?? string.Empty;
             var resolution = new ImageNameResolution
             {
                 ImageId = record.Index,
-                StructuralGroupId = subgroup?.PhysicalOrder ?? 0,
-                StructuralGroupIndex = subgroup == null ? 0 : Math.Max(0, record.Index - subgroup.StartImage),
-                StructuralSubgroupSlot = subgroup?.SlotIndex ?? 0,
-                StructuralSubgroupStart = subgroup?.StartImage ?? 0,
-                StructuralSubgroupEnd = subgroup?.EndImage ?? 0,
+                StructuralGroupId = group?.PhysicalOrder ?? 0,
+                StructuralGroupIndex = group == null ? 0 : Math.Max(0, record.Index - group.StartImage),
+                GroupNumber = group?.GroupNumber ?? -1,
+                StructuralSubgroupStart = group?.StartImage ?? 0,
+                StructuralSubgroupEnd = group?.EndImage ?? 0,
+                TagId = group?.TagId,
+                TagName = group?.TagName,
+                RuntimeImageId = GetRuntimeImageId(container, record.Index),
                 BmpGroupId = record.BmpGroupId,
-                BmpNameRaw = bmpNameRaw ?? string.Empty,
-                FinalGroupName = defaultGroupName,
-                FinalSubgroupName = defaultSubgroupName,
-                NameSource = "structural_fallback"
+                BmpNameRaw = bitmapName,
+                FinalGroupName = string.IsNullOrWhiteSpace(bitmapName) ? "ungrouped" : bitmapName,
+                FinalSubgroupName = string.Empty,
+                NameSource = "bitmap"
             };
 
-            if (IsTerrainSystemBaseBlock(container, record, bitmap))
-            {
-                resolution.FinalGroupName = string.IsNullOrWhiteSpace(bmpNameRaw) ? "system.bmp" : bmpNameRaw;
-                resolution.FinalSubgroupName = resolution.FinalGroupName;
-                resolution.NameSource = "explicit_bmp_group_id";
-                return resolution;
-            }
-
-            if (!string.IsNullOrWhiteSpace(tailName))
-            {
-                resolution.FinalGroupName = tailName;
-                resolution.FinalSubgroupName = tailName;
-                resolution.NameSource = "pyramid_tail_table";
-                return resolution;
-            }
-
-            if (TryApplyStringGroupProfile(container, resolution, subgroup, record))
+            if (group == null)
             {
                 return resolution;
             }
 
-            if (TryApplySprAmbientProfile(container, resolution, subgroup, record))
+            var groupLabel = "group_" + group.GroupNumber.ToString("D3");
+            if (group.IsSystemBlock)
+            {
+                resolution.FinalGroupName = string.IsNullOrWhiteSpace(bitmapName) ? SystemBitmapName : bitmapName;
+                resolution.NameSource = "system_block";
+                return resolution;
+            }
+
+            if (!string.IsNullOrWhiteSpace(group.ExplicitTailName))
+            {
+                resolution.FinalGroupName = group.ExplicitTailName;
+                resolution.FinalSubgroupName = group.ExplicitTailName;
+                resolution.NameSource = "tail_name_table";
+                return resolution;
+            }
+
+            StringGroupProfileEntry stringEntry;
+            if (StringGroupProfile.TryResolve(container, record, group, out stringEntry))
+            {
+                resolution.FinalGroupName = stringEntry.GroupName;
+                resolution.FinalSubgroupName = StringGroupProfile.GetSubgroupName(stringEntry, group, record);
+                resolution.NameSource = "profile";
+                return resolution;
+            }
+
+            var ambientEntry = SprAmbientProfile.FindEntry(container, record, group);
+            if (ambientEntry != null)
+            {
+                resolution.FinalGroupName = ambientEntry.GroupName;
+                resolution.FinalSubgroupName = SprAmbientProfile.GetSubgroupName(ambientEntry, record);
+                resolution.NameSource = "profile";
+                return resolution;
+            }
+
+            if (container.TagsMatchSlot && group.TagId.HasValue)
+            {
+                resolution.FinalSubgroupName = group.TagName ?? "tag_" + group.TagId.Value.ToString("D3");
+                if (string.IsNullOrWhiteSpace(bitmapName))
+                {
+                    resolution.FinalGroupName = Path.GetFileNameWithoutExtension(container.SourcePath);
+                }
+
+                resolution.NameSource = group.TagName != null ? "image_tag" : "image_tag_number";
+                return resolution;
+            }
+
+            if (TryApplyEnemyMacroRule(container, resolution, group))
             {
                 return resolution;
             }
 
-            if (TryApplyEnemyMacroRule(container, resolution, subgroup))
+            resolution.FinalSubgroupName = groupLabel;
+            resolution.NameSource = string.IsNullOrWhiteSpace(bitmapName) ? "group_number" : "bitmap";
+            if (string.IsNullOrWhiteSpace(bitmapName))
             {
-                return resolution;
-            }
-
-            if (bitmap != null
-                && !string.IsNullOrWhiteSpace(bitmap.FileName)
-                && !bitmap.FileName.StartsWith("group_", StringComparison.OrdinalIgnoreCase))
-            {
-                resolution.FinalGroupName = bitmap.FileName;
-                resolution.NameSource = "explicit_bmp_group_id";
-                return resolution;
-            }
-
-            if (!string.IsNullOrWhiteSpace(bmpNameRaw))
-            {
-                resolution.NameSource = "explicit_bmp_group_id";
-                return resolution;
-            }
-
-            if (bitmap != null && !bitmap.UseDefaultSource555 && !string.IsNullOrWhiteSpace(bitmap.FileName))
-            {
-                resolution.BmpNameRaw = bitmap.FileName;
-                resolution.NameSource = "heuristic_entity_group";
+                resolution.FinalGroupName = groupLabel;
             }
 
             return resolution;
         }
 
-        private static bool TryApplySprAmbientProfile(SgContainer container, ImageNameResolution resolution, StructuralSubgroup subgroup, ImageRecord record)
+        private static int? GetRuntimeImageId(SgContainer container, int imageIndex)
         {
-            if (container == null || resolution == null || subgroup == null || record == null)
-            {
-                return false;
-            }
-
-            var entry = SprAmbientProfile.FindEntry(container, record, subgroup);
-            if (entry == null)
-            {
-                return false;
-            }
-
-            resolution.FinalGroupName = entry.GroupName;
-            resolution.FinalSubgroupName = SprAmbientProfile.GetSubgroupName(entry, record);
-            resolution.NameSource = "heuristic_entity_group";
-            return true;
-        }
-
-        private static bool TryApplyStringGroupProfile(SgContainer container, ImageNameResolution resolution, StructuralSubgroup subgroup, ImageRecord record)
-        {
-            if (container == null || resolution == null || subgroup == null || record == null)
-            {
-                return false;
-            }
-
-            if (!StringGroupProfile.TryResolve(container, record, subgroup, out var entry))
-            {
-                return false;
-            }
-
-            resolution.FinalGroupName = entry.GroupName;
-            resolution.FinalSubgroupName = StringGroupProfile.GetSubgroupName(entry, subgroup, record);
-            resolution.NameSource = "heuristic_entity_group";
-            return true;
-        }
-
-        private static bool IsTerrainSystemBaseBlock(SgContainer container, ImageRecord record, BitmapRecord bitmap)
-        {
-            if (container == null || record == null || bitmap == null)
-            {
-                return false;
-            }
-
-            if (!string.Equals(bitmap.FileName, "system.bmp", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (record.Index > 200)
-            {
-                return false;
-            }
-
-            return container.TrailingGroupNames.Count > 8
-                && container.TrailingGroupNames.Values.Any(x => x.StartsWith("SPR_", StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static BitmapRecord TryGetHeaderMappedBitmap(SgContainer container, ImageRecord record)
-        {
-            if (container == null || record == null || record.BitmapId != 0)
+            if (!container.FirstRuntimeImage.HasValue)
             {
                 return null;
             }
 
-            if (container.Bitmaps.Any(x => x.StartIndex > 0 || x.EndIndex > 0 || x.NumImages > 0))
-            {
-                return null;
-            }
+            var local = imageIndex - (container.GameSkipsSystemImages ? SgConstants.SystemImageCount : 0);
+            return local >= 1 ? container.FirstRuntimeImage.Value + local - 1 : (int?)null;
+        }
 
-            var groups = container.StructuralSubgroups;
-            if (groups.Count <= 1)
-            {
-                return null;
-            }
+        /// <summary>
+        /// Finds the library's load slot from its name, the system images the game skips, the number of image
+        /// tags it defines and, when the boot libraries before it are in the same folder, its first runtime image id.
+        /// </summary>
+        private static void IdentifyLibrary(SgContainer container)
+        {
+            var stem = Path.GetFileNameWithoutExtension(container.SourcePath) ?? string.Empty;
+            var candidates = SgLibraryCatalog.GetCandidateSlots(stem);
+            container.LibrarySlotCandidates = candidates;
+            var firstIsSystem = container.Bitmaps.Count > 0
+                && string.Equals(container.Bitmaps[0].FileName, SystemBitmapName, StringComparison.OrdinalIgnoreCase);
+            var slotZero = candidates.Length > 0
+                ? candidates.All(x => x == 0)
+                : string.Equals(stem, SgLibraryCatalog.BootLibraries[0], StringComparison.OrdinalIgnoreCase);
+            container.GameSkipsSystemImages = firstIsSystem && !slotZero;
 
-            StructuralSubgroup matchedGroup = null;
-            foreach (var group in groups)
+            var skip = container.GameSkipsSystemImages ? SgConstants.SystemImageCount : 0;
+            var tagCount = 0;
+            foreach (var first in container.Header.GroupFirstImages)
             {
-                if (record.Index < group.StartImage)
+                if (first - skip > 0)
                 {
-                    break;
+                    tagCount++;
+                }
+            }
+
+            container.TagCount = tagCount;
+            if (candidates.Length == 0)
+            {
+                return;
+            }
+
+            var slot = candidates.FirstOrDefault(x => SgLibraryCatalog.ExpectedTagCount(x) == tagCount);
+            if (SgLibraryCatalog.ExpectedTagCount(slot) != tagCount || !candidates.Contains(slot))
+            {
+                slot = candidates[0];
+            }
+
+            container.LibrarySlot = slot;
+            container.FirstTag = SgLibraryCatalog.FirstTag(slot);
+            container.ExpectedTagCount = SgLibraryCatalog.ExpectedTagCount(slot);
+            container.FirstRuntimeImage = ComputeFirstRuntimeImage(container.SourceDirectory, slot);
+        }
+
+        /// <summary>
+        /// First runtime image id of a slot: 1 plus the images of every boot library before it (without the
+        /// system images they skip), read from the .sg3 files of the same folder; null when one is missing.
+        /// </summary>
+        private static int? ComputeFirstRuntimeImage(string directory, int slot)
+        {
+            if (slot == 0)
+            {
+                return 1;
+            }
+
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            {
+                return null;
+            }
+
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in Directory.GetFiles(directory, "*.sg3"))
+            {
+                files[Path.GetFileNameWithoutExtension(file)] = file;
+            }
+
+            var first = 1;
+            for (var i = 0; i < slot; i++)
+            {
+                string path;
+                if (!files.TryGetValue(SgLibraryCatalog.BootLibraries[i], out path))
+                {
+                    return null;
                 }
 
-                matchedGroup = group;
+                var count = ReadLibraryImageCount(path, i);
+                if (!count.HasValue)
+                {
+                    return null;
+                }
+
+                first += count.Value;
             }
 
-            if (matchedGroup == null)
-            {
-                matchedGroup = groups[0];
-            }
-
-            BitmapRecord bitmap;
-            if (container.SyntheticBitmaps.TryGetValue(matchedGroup.PhysicalOrder, out bitmap))
-            {
-                return bitmap;
-            }
-
-            var groupName = "group_" + matchedGroup.PhysicalOrder;
-            bitmap = new BitmapRecord
-            {
-                Id = 1000 + matchedGroup.PhysicalOrder,
-                FileName = groupName,
-                FolderName = groupName,
-                Source555Name = string.Empty,
-                UseDefaultSource555 = true
-            };
-            container.SyntheticBitmaps[matchedGroup.PhysicalOrder] = bitmap;
-            return bitmap;
+            return first;
         }
 
-        private static StructuralSubgroup FindStructuralSubgroup(SgContainer container, ImageRecord record)
+        private static int? ReadLibraryImageCount(string path, int slot)
         {
-            if (container == null || record == null || container.StructuralSubgroups.Count == 0)
+            try
+            {
+                var buffer = new byte[SgConstants.HeaderSize + SgConstants.BitmapRecordSize];
+                int read;
+                using (var stream = File.OpenRead(path))
+                {
+                    read = stream.Read(buffer, 0, buffer.Length);
+                }
+
+                if (read < SgConstants.HeaderSize + 16)
+                {
+                    return null;
+                }
+
+                var imageCount = ReadInt32(buffer, 0x10);
+                var firstBitmap = BinaryHelpers.ReadCString(buffer, SgConstants.HeaderSize, 65);
+                var skip = slot != 0 && string.Equals(firstBitmap, SystemBitmapName, StringComparison.OrdinalIgnoreCase)
+                    ? SgConstants.SystemImageCount
+                    : 0;
+                return Math.Max(0, imageCount - skip);
+            }
+            catch (IOException)
             {
                 return null;
             }
-
-            StructuralSubgroup matched = null;
-            foreach (var subgroup in container.StructuralSubgroups)
+            catch (UnauthorizedAccessException)
             {
-                if (record.Index < subgroup.StartImage)
-                {
-                    break;
-                }
-
-                matched = subgroup;
+                return null;
             }
-
-            return matched;
         }
 
-        private static string GetBmpNameRaw(SgContainer container, ImageRecord record)
+        /// <summary>
+        /// Builds the image groups from the 300-entry group table (ordered by first image; each runs to the image
+        /// before the next one), with the system images first when the library starts with system.bmp, and gives
+        /// every group the image tag the game assigns it: groups in group-number order whose first image lies past
+        /// the skipped system images take the slot's tags one by one.
+        /// </summary>
+        private static void BuildGroups(SgContainer container)
         {
-            if (container == null || record == null || record.BmpGroupId >= container.Bitmaps.Count)
+            container.StructuralSubgroups.Clear();
+            var lastImage = container.Records.Count - 1;
+            var table = container.Header.GroupFirstImages;
+            var groups = new List<StructuralSubgroup>();
+            var byNumber = new Dictionary<int, StructuralSubgroup>();
+            for (var number = 0; number < table.Length; number++)
             {
-                return string.Empty;
+                var first = (int)table[number];
+                if (first <= 0 || first > lastImage)
+                {
+                    continue;
+                }
+
+                string tailName;
+                container.TrailingGroupNames.TryGetValue(number, out tailName);
+                var group = new StructuralSubgroup
+                {
+                    GroupNumber = number,
+                    StartImage = first,
+                    ExplicitTailName = tailName
+                };
+                groups.Add(group);
+                byNumber[number] = group;
             }
 
-            var bitmap = container.Bitmaps[record.BmpGroupId];
-            return bitmap == null ? string.Empty : bitmap.FileName;
+            groups = groups.OrderBy(x => x.StartImage).ThenBy(x => x.GroupNumber).ToList();
+
+            var firstIsSystem = container.Bitmaps.Count > 0
+                && string.Equals(container.Bitmaps[0].FileName, SystemBitmapName, StringComparison.OrdinalIgnoreCase);
+            if (firstIsSystem && lastImage >= 1 && (groups.Count == 0 || groups[0].StartImage > 1))
+            {
+                groups.Insert(0, new StructuralSubgroup
+                {
+                    GroupNumber = -1,
+                    IsSystemBlock = true,
+                    StartImage = 1
+                });
+                container.HasSystemBlock = true;
+            }
+
+            for (var i = 0; i < groups.Count; i++)
+            {
+                groups[i].PhysicalOrder = i + 1;
+                groups[i].EndImage = i + 1 < groups.Count ? groups[i + 1].StartImage - 1 : lastImage;
+            }
+
+            var skip = container.GameSkipsSystemImages ? SgConstants.SystemImageCount : 0;
+            var ordinal = 0;
+            for (var number = 0; number < table.Length; number++)
+            {
+                if (table[number] - skip <= 0)
+                {
+                    continue;
+                }
+
+                StructuralSubgroup group;
+                if (byNumber.TryGetValue(number, out group))
+                {
+                    group.TagOrdinal = ordinal;
+                    if (container.FirstTag.HasValue)
+                    {
+                        group.TagId = container.FirstTag.Value + ordinal;
+                        group.TagName = SgLibraryCatalog.GetTagName(group.TagId.Value);
+                    }
+                }
+
+                ordinal++;
+            }
+
+            container.StructuralSubgroups.AddRange(groups);
         }
 
         private static bool TryApplyEnemyMacroRule(SgContainer container, ImageNameResolution resolution, StructuralSubgroup subgroup)
         {
-            if (container == null || resolution == null || subgroup == null)
-            {
-                return false;
-            }
-
-            if (!TryResolveEnemyMacroName(container, subgroup, out var macroName))
+            string macroName;
+            if (!TryResolveEnemyMacroName(container, subgroup, out macroName))
             {
                 return false;
             }
@@ -657,11 +1013,12 @@ namespace PharaohGameTools.Core
                 subgroup.PhysicalOrder,
                 resolution.StructuralGroupIndex,
                 container.StructuralSubgroups.Count,
-                subgroup.EndImage - subgroup.StartImage + 1);
-            resolution.NameSource = "heuristic_macro_group";
+                subgroup.Count);
+            resolution.NameSource = "enemy_layout";
             return true;
         }
 
+        /// <summary>Old naming of the enemy libraries by their group layout, used when their tags do not match slot 2.</summary>
         private static bool TryResolveEnemyMacroName(SgContainer container, StructuralSubgroup subgroup, out string macroName)
         {
             macroName = null;
@@ -711,22 +1068,8 @@ namespace PharaohGameTools.Core
 
         private static string GetCompactEnemyMacroName(SgContainer container, StructuralSubgroup subgroup, EnemyRoleNames enemyRoles)
         {
-            if (container == null || subgroup == null || enemyRoles == null || container.StructuralSubgroups.Count != 10)
-            {
-                return null;
-            }
-
-            var lengths = container.StructuralSubgroups
-                .OrderBy(x => x.PhysicalOrder)
-                .Select(x => x.EndImage - x.StartImage + 1)
-                .ToArray();
-            if (lengths.Length != 10)
-            {
-                return null;
-            }
-
-            var hasEarlyDeathMarkers = lengths[1] <= 12 && lengths[4] <= 12;
-            if (!hasEarlyDeathMarkers)
+            var lengths = container.StructuralSubgroups.OrderBy(x => x.PhysicalOrder).Select(x => x.Count).ToArray();
+            if (lengths.Length != 10 || !(lengths[1] <= 12 && lengths[4] <= 12))
             {
                 return null;
             }
@@ -741,12 +1084,7 @@ namespace PharaohGameTools.Core
                 return enemyRoles.Aux;
             }
 
-            if (subgroup.PhysicalOrder == 7)
-            {
-                return enemyRoles.Transport;
-            }
-
-            return enemyRoles.Warship;
+            return subgroup.PhysicalOrder == 7 ? enemyRoles.Transport : enemyRoles.Warship;
         }
 
         private sealed class EnemyRoleNames
@@ -770,41 +1108,32 @@ namespace PharaohGameTools.Core
             string transport = null;
             string warship = null;
             string chariot = null;
-
             foreach (var bitmap in container.Bitmaps)
             {
                 var name = bitmap?.FileName ?? string.Empty;
-                var upper = name.ToUpperInvariant();
                 if (string.IsNullOrWhiteSpace(name))
                 {
                     continue;
                 }
 
+                var upper = name.ToUpperInvariant();
                 if (missile == null && (upper.Contains("MISSILE") || upper.Contains("_MISS") || upper.EndsWith("MISS", StringComparison.Ordinal)))
                 {
                     missile = name;
-                    continue;
                 }
-
-                if (aux == null && upper.Contains("AUX"))
+                else if (aux == null && upper.Contains("AUX"))
                 {
                     aux = name;
-                    continue;
                 }
-
-                if (transport == null && upper.Contains("TRANSPORT"))
+                else if (transport == null && upper.Contains("TRANSPORT"))
                 {
                     transport = name;
-                    continue;
                 }
-
-                if (warship == null && upper.Contains("WARSHIP"))
+                else if (warship == null && upper.Contains("WARSHIP"))
                 {
                     warship = name;
-                    continue;
                 }
-
-                if (chariot == null && upper.Contains("CHARIOT"))
+                else if (chariot == null && upper.Contains("CHARIOT"))
                 {
                     chariot = name;
                 }
@@ -827,9 +1156,8 @@ namespace PharaohGameTools.Core
 
         private static string GetEnemySubgroupName(string macroName, int physicalOrder, int structuralGroupIndex, int subgroupCount, int subgroupLength)
         {
-            var directions = new[] { "NE", "E", "SE", "S", "SW", "W", "NW", "N" };
+            var directions = SpriteProfileCommon.EightWayDirections;
             var direction = directions[Math.Abs(structuralGroupIndex) % directions.Length];
-
             if (subgroupCount == 10)
             {
                 if (subgroupLength == 8)
@@ -843,13 +1171,10 @@ namespace PharaohGameTools.Core
                 }
 
                 if (subgroupLength == 128
-                    && (string.Equals(macroName, "ENEMY_TRANSPORT", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(macroName, "ENEMY_WARSHIP", StringComparison.OrdinalIgnoreCase)
-                        || macroName.IndexOf("TRANSPORT", StringComparison.OrdinalIgnoreCase) >= 0
+                    && (macroName.IndexOf("TRANSPORT", StringComparison.OrdinalIgnoreCase) >= 0
                         || macroName.IndexOf("WARSHIP", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
-                    var dir32 = (Math.Abs(structuralGroupIndex) % 32) + 1;
-                    return "Dir" + dir32.ToString("D2");
+                    return "Dir" + ((Math.Abs(structuralGroupIndex) % 32) + 1).ToString("D2");
                 }
 
                 return direction;
@@ -873,38 +1198,19 @@ namespace PharaohGameTools.Core
 
         private static string GetClosestEnemyMacroName(SgContainer container, StructuralSubgroup subgroup, EnemyRoleNames enemyRoles)
         {
-            if (container == null || subgroup == null || enemyRoles == null)
-            {
-                return null;
-            }
-
             var frames = container.Records
-                .Where(x => x != null
-                    && !BinaryHelpers.IsDummyRecord(x)
-                    && x.Index >= subgroup.StartImage
-                    && x.Index <= subgroup.EndImage
-                    && x.Width > 0
-                    && x.Height > 0)
+                .Where(x => x.Index >= subgroup.StartImage && x.Index <= subgroup.EndImage && x.Width > 0 && x.Height > 0)
                 .ToList();
             if (frames.Count == 0)
             {
                 return null;
             }
 
-            var maxWidth = frames.Max(x => x.Width);
-            var maxHeight = frames.Max(x => x.Height);
-
-            var candidates = new[]
-            {
-                enemyRoles.Missile,
-                enemyRoles.Aux,
-                enemyRoles.Transport,
-                enemyRoles.Warship
-            };
-
-            var bestName = (string)null;
+            var maxWidth = frames.Max(x => (int)x.Width);
+            var maxHeight = frames.Max(x => (int)x.Height);
+            string bestName = null;
             var bestDistance = int.MaxValue;
-            foreach (var candidateName in candidates)
+            foreach (var candidateName in new[] { enemyRoles.Missile, enemyRoles.Aux, enemyRoles.Transport, enemyRoles.Warship })
             {
                 var bitmap = container.Bitmaps.FirstOrDefault(x => string.Equals(x.FileName, candidateName, StringComparison.OrdinalIgnoreCase));
                 if (bitmap == null)
@@ -921,82 +1227,6 @@ namespace PharaohGameTools.Core
             }
 
             return bestName;
-        }
-
-        private static BitmapRecord TryGetFixedEnemyBitmap(SgContainer container, ImageRecord record)
-        {
-            if (container == null || record == null)
-            {
-                return null;
-            }
-
-            var subgroup = FindStructuralSubgroup(container, record);
-            if (subgroup == null || !TryResolveEnemyMacroName(container, subgroup, out var macroName))
-            {
-                return null;
-            }
-
-            return container.Bitmaps.FirstOrDefault(x =>
-                !string.IsNullOrWhiteSpace(x?.FileName)
-                && string.Equals(x.FileName, macroName, StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static BitmapRecord CreateDefaultBitmap(ImageRecord record)
-        {
-            return new BitmapRecord
-            {
-                Id = record?.BitmapId ?? 0,
-                FileName = "Default",
-                FolderName = "Default",
-                Source555Name = string.Empty,
-                UseDefaultSource555 = true
-            };
-        }
-
-        private static string ResolveSourcePath(SgContainer container, BitmapRecord bitmap, ImageRecord record)
-        {
-            if (container == null || bitmap == null)
-            {
-                return null;
-            }
-
-            string path;
-            if (container.SourcePathByBitmapId.TryGetValue(bitmap.Id, out path) && !string.IsNullOrEmpty(path))
-            {
-                return path;
-            }
-
-            var default555Name = ChangeExtension(Path.GetFileName(container.SourcePath), ".555");
-            var bitmap555Name = ChangeExtension(bitmap.FileName, ".555");
-            var useBitmapName = !bitmap.UseDefaultSource555
-                && !string.Equals(bitmap.FileName, "Default", StringComparison.OrdinalIgnoreCase)
-                && record != null
-                && record.Flags != null
-                && record.Flags.Length > 0
-                && record.Flags[0] != 0;
-            var primaryName = useBitmapName ? bitmap555Name : default555Name;
-            var secondaryName = string.Equals(primaryName, bitmap555Name, StringComparison.OrdinalIgnoreCase)
-                ? default555Name
-                : bitmap555Name;
-
-            path = TryResolveIndexed555(container, primaryName) ?? TryResolveIndexed555(container, secondaryName);
-            if (string.IsNullOrEmpty(path))
-            {
-                return null;
-            }
-
-            bitmap.Source555Name = Path.GetFileName(path);
-            bitmap.IsExternal = !string.Equals(
-                Path.GetFileNameWithoutExtension(path),
-                Path.GetFileNameWithoutExtension(container.SourcePath),
-                StringComparison.OrdinalIgnoreCase);
-            container.SourcePathByBitmapId[bitmap.Id] = path;
-            if (!container.SourceBytes.ContainsKey(path))
-            {
-                container.SourceBytes[path] = null;
-            }
-
-            return path;
         }
 
         private static void Index555Files(SgContainer container, string sourceDirectory)
@@ -1024,236 +1254,26 @@ namespace PharaohGameTools.Core
             }
         }
 
-        private static string TryResolveIndexed555(SgContainer container, string fileName)
-        {
-            if (container == null || string.IsNullOrEmpty(fileName))
-            {
-                return null;
-            }
-
-            string path;
-            return container.Available555Files.TryGetValue(fileName, out path) ? path : null;
-        }
-
         private static string ChangeExtension(string fileName, string extension)
         {
-            if (string.IsNullOrEmpty(fileName))
-            {
-                return string.Empty;
-            }
-
-            return Path.ChangeExtension(fileName, extension);
+            return string.IsNullOrEmpty(fileName) ? string.Empty : Path.ChangeExtension(fileName, extension);
         }
 
-        private static void BuildStructuralSubgroups(SgContainer container)
+        private static int RecordSize(SgHeader header)
         {
-            container.StructuralSubgroups.Clear();
-            if (container == null || container.Header?.RawSubblockStarts == null)
-            {
-                return;
-            }
-
-            var subgroups = new List<StructuralSubgroup>();
-            for (var slotIndex = 0; slotIndex < container.Header.RawSubblockStarts.Length; slotIndex++)
-            {
-                var start = container.Header.RawSubblockStarts[slotIndex];
-                if (start <= 0)
-                {
-                    continue;
-                }
-
-                subgroups.Add(new StructuralSubgroup
-                {
-                    SlotIndex = slotIndex,
-                    StartImage = start
-                });
-            }
-
-            if (subgroups.Count == 0)
-            {
-                return;
-            }
-
-            subgroups = subgroups
-                .OrderBy(x => x.StartImage)
-                .ThenBy(x => x.SlotIndex)
-                .ToList();
-
-            var hasSystemBaseBlock = container.Bitmaps.Count > 0
-                && string.Equals(container.Bitmaps[0].FileName, "system.bmp", StringComparison.OrdinalIgnoreCase)
-                && subgroups[0].StartImage > 1;
-            if (hasSystemBaseBlock)
-            {
-                subgroups.Insert(0, new StructuralSubgroup
-                {
-                    SlotIndex = 0,
-                    StartImage = 1
-                });
-            }
-
-            for (var i = 0; i < subgroups.Count; i++)
-            {
-                subgroups[i].PhysicalOrder = i + 1;
-                subgroups[i].EndImage = i + 1 < subgroups.Count
-                    ? subgroups[i + 1].StartImage - 1
-                    : container.Records.Count - 1;
-            }
-
-            foreach (var subgroup in subgroups)
-            {
-                container.StructuralSubgroups.Add(subgroup);
-            }
+            return header.Version >= SgConstants.AlphaVersion ? SgConstants.AlphaImageRecordSize : SgConstants.ImageRecordSize;
         }
 
-        private static List<HeaderGroup> GetHeaderGroups(SgHeader header)
-        {
-            var groups = new List<HeaderGroup>();
-            if (header?.RawSubblockStarts == null || header.RawSubblockStarts.Length == 0)
-            {
-                return groups;
-            }
-
-            var groupId = 1;
-            for (var i = 0; i < header.RawSubblockStarts.Length; i++)
-            {
-                var start = header.RawSubblockStarts[i];
-                if (start <= 0)
-                {
-                    continue;
-                }
-
-                groups.Add(new HeaderGroup
-                {
-                    Id = groupId++,
-                    Start = start
-                });
-            }
-
-            groups.Sort((left, right) =>
-            {
-                var result = left.Start.CompareTo(right.Start);
-                return result != 0 ? result : left.Id.CompareTo(right.Id);
-            });
-
-            return groups;
-        }
-
-        private static void ReadBitmapRecords(SgContainer container)
-        {
-            var offset = SgConstants.HeaderSize;
-            for (var i = 0; i < container.Header.NumBitmapRecords; i++)
-            {
-                var record = new BitmapRecord
-                {
-                    Id = i,
-                    FileName = BinaryHelpers.ReadCString(container.Sg3Bytes, offset + 0, 65),
-                    Comment = BinaryHelpers.ReadCString(container.Sg3Bytes, offset + 65, 51),
-                    Width = ReadUInt32(container.Sg3Bytes, offset + 116),
-                    Height = ReadUInt32(container.Sg3Bytes, offset + 120),
-                    NumImages = ReadUInt32(container.Sg3Bytes, offset + 124),
-                    StartIndex = ReadUInt32(container.Sg3Bytes, offset + 128),
-                    EndIndex = ReadUInt32(container.Sg3Bytes, offset + 132),
-                };
-                record.FolderName = BinaryHelpers.SanitizeFolderName(Path.GetFileNameWithoutExtension(record.FileName));
-                if (string.IsNullOrWhiteSpace(record.FolderName))
-                {
-                    record.FolderName = "Bitmap_" + i.ToString("D3");
-                }
-                container.Bitmaps.Add(record);
-                offset += SgConstants.BitmapRecordSize;
-            }
-        }
-
-        private static void ReadImageRecords(SgContainer container)
-        {
-            var hasAlpha = container.Header.Version >= 0xD6;
-            var recordSize = hasAlpha ? 72 : 64;
-            var offset = SgConstants.HeaderSize + (SgConstants.MaxBitmapRecords * SgConstants.BitmapRecordSize);
-
-            container.Records.Add(ReadImageRecord(container, offset, 0, hasAlpha));
-            offset += recordSize;
-
-            for (var i = 0; i < container.Header.NumImageRecords; i++)
-            {
-                container.Records.Add(ReadImageRecord(container, offset, i + 1, hasAlpha));
-                offset += recordSize;
-            }
-        }
-
-        private static ImageRecord ReadImageRecord(SgContainer container, int offset, int index, bool hasAlpha)
-        {
-            return new ImageRecord
-            {
-                Index = index,
-                Offset = ReadUInt32(container.Sg3Bytes, offset + 0),
-                Length = ReadUInt32(container.Sg3Bytes, offset + 4),
-                UncompressedLength = ReadUInt32(container.Sg3Bytes, offset + 8),
-                InvertOffset = ReadInt32(container.Sg3Bytes, offset + 16),
-                Width = ReadInt16(container.Sg3Bytes, offset + 20),
-                Height = ReadInt16(container.Sg3Bytes, offset + 22),
-                GroupId = ReadUInt16(container.Sg3Bytes, offset + 24),
-                GroupIndex = ReadUInt16(container.Sg3Bytes, offset + 26),
-                NumSprites = ReadUInt16(container.Sg3Bytes, offset + 30),
-                SpriteOffsetX = ReadInt16(container.Sg3Bytes, offset + 34),
-                SpriteOffsetY = ReadInt16(container.Sg3Bytes, offset + 36),
-                CanReverse = container.Sg3Bytes[offset + 48] != 0,
-                IsFullyCompressed = container.Sg3Bytes[offset + 51] != 0,
-                IsExternal = container.Sg3Bytes[offset + 52] != 0,
-                HasIsometricTop = container.Sg3Bytes[offset + 53] != 0,
-                SpeedId = container.Sg3Bytes[offset + 58],
-                Type = ReadUInt16(container.Sg3Bytes, offset + 50),
-                Flags = new[] { container.Sg3Bytes[offset + 52], container.Sg3Bytes[offset + 53], container.Sg3Bytes[offset + 54], container.Sg3Bytes[offset + 55] },
-                BitmapId = container.Sg3Bytes[offset + 56],
-                AlphaOffset = hasAlpha ? ReadUInt32(container.Sg3Bytes, offset + 64) : 0,
-                AlphaLength = hasAlpha ? ReadUInt32(container.Sg3Bytes, offset + 68) : 0,
-            };
-        }
-
-        private static void ReadTrailingGroupNames(SgContainer container)
-        {
-            if (container == null || container.Sg3Bytes == null || container.Header == null)
-            {
-                return;
-            }
-
-            var recordSize = container.Header.Version >= 0xD6 ? 72 : 64;
-            var trailingTableOffset = SgConstants.HeaderSize
-                + (SgConstants.MaxBitmapRecords * SgConstants.BitmapRecordSize)
-                + (container.Header.MaxImageRecords * recordSize);
-            var trailingTableSize = SgConstants.TrailingGroupNameCount * SgConstants.TrailingGroupNameSize;
-            if (trailingTableOffset < 0 || trailingTableOffset + trailingTableSize > container.Sg3Bytes.Length)
-            {
-                return;
-            }
-
-            for (var i = 0; i < SgConstants.TrailingGroupNameCount; i++)
-            {
-                var offset = trailingTableOffset + (i * SgConstants.TrailingGroupNameSize);
-                var name = BinaryHelpers.ReadCString(container.Sg3Bytes, offset, SgConstants.TrailingGroupNameSize);
-                if (!string.IsNullOrWhiteSpace(name))
-                {
-                    container.TrailingGroupNames[i] = name;
-                }
-            }
-
-            foreach (var subgroup in container.StructuralSubgroups)
-            {
-                string tailName;
-                var tailSlotIndex = GetTailNameSlotIndex(subgroup.SlotIndex);
-                if (tailSlotIndex >= 0 && container.TrailingGroupNames.TryGetValue(tailSlotIndex, out tailName))
-                {
-                    subgroup.ExplicitTailName = tailName;
-                }
-            }
-        }
-
-        private static int GetTailNameSlotIndex(int subgroupSlotIndex)
-        {
-            return subgroupSlotIndex - 20;
-        }
+        /// <summary>Offset of image record 0 (the unused record before image 1, native Sg3File.unusedImage).</summary>
+        private const int RecordTableOffset = SgConstants.HeaderSize + (SgConstants.MaxBitmapRecords * SgConstants.BitmapRecordSize);
 
         private static SgHeader ReadHeader(byte[] bytes)
         {
+            if (bytes == null || bytes.Length < SgConstants.HeaderSize)
+            {
+                throw new InvalidDataException("The file is too short to be an SG3 file.");
+            }
+
             var header = new SgHeader
             {
                 SgFileSize = ReadUInt32(bytes, 0),
@@ -1265,21 +1285,124 @@ namespace PharaohGameTools.Core
                 NumBitmapRecordsWithoutSystem = ReadInt32(bytes, 24),
                 TotalFileSize = ReadUInt32(bytes, 28),
                 FileSize555 = ReadUInt32(bytes, 32),
-                FileSizeExternal = ReadUInt32(bytes, 36),
-                RawSubblockStarts = new ushort[320]
+                FileSizeExternal = ReadUInt32(bytes, 36)
             };
 
-            for (var i = 0; i < 320; i++)
+            for (var i = 0; i < SgConstants.GroupCount; i++)
             {
-                var value = ReadUInt16(bytes, 40 + (i * 2));
-                header.RawSubblockStarts[i] = value;
-                if (value != 0)
-                {
-                    header.SubblockStarts.Add(value);
-                }
+                header.GroupFirstImages[i] = ReadInt16(bytes, SgConstants.GroupTableOffset + (i * 2));
             }
 
             return header;
+        }
+
+        private static void ReadBitmapRecords(SgContainer container)
+        {
+            var bytes = container.Sg3Bytes;
+            var count = Math.Max(0, Math.Min(container.Header.NumBitmapRecords, SgConstants.MaxBitmapRecords));
+            for (var i = 0; i < count; i++)
+            {
+                var offset = SgConstants.HeaderSize + (i * SgConstants.BitmapRecordSize);
+                if (offset + SgConstants.BitmapRecordSize > bytes.Length)
+                {
+                    break;
+                }
+
+                var record = new BitmapRecord
+                {
+                    Id = i,
+                    FileName = BinaryHelpers.ReadCString(bytes, offset + 0, 65),
+                    Comment = BinaryHelpers.ReadCString(bytes, offset + 65, 51),
+                    Width = ReadUInt32(bytes, offset + 116),
+                    Height = ReadUInt32(bytes, offset + 120),
+                    NumImages = ReadUInt32(bytes, offset + 124),
+                    StartIndex = ReadUInt32(bytes, offset + 128),
+                    EndIndex = ReadUInt32(bytes, offset + 132),
+                };
+                record.FolderName = BinaryHelpers.SanitizeFolderName(Path.GetFileNameWithoutExtension(record.FileName));
+                if (string.IsNullOrWhiteSpace(record.FileName))
+                {
+                    record.FolderName = "Bitmap_" + i.ToString("D3");
+                }
+
+                container.Bitmaps.Add(record);
+            }
+        }
+
+        private static void ReadImageRecords(SgContainer container)
+        {
+            var bytes = container.Sg3Bytes;
+            var recordSize = RecordSize(container.Header);
+            var fit = (bytes.Length - RecordTableOffset) / recordSize;
+            if (fit < 1)
+            {
+                throw new InvalidDataException("The SG3 file ends before its image table.");
+            }
+
+            var count = Math.Max(0, Math.Min(container.Header.NumImageRecords, fit - 1));
+            var hasAlpha = recordSize == SgConstants.AlphaImageRecordSize;
+            for (var i = 0; i <= count; i++)
+            {
+                container.Records.Add(ReadImageRecord(bytes, RecordTableOffset + (i * recordSize), i, hasAlpha));
+            }
+        }
+
+        private static ImageRecord ReadImageRecord(byte[] bytes, int offset, int index, bool hasAlpha)
+        {
+            return new ImageRecord
+            {
+                Index = index,
+                Offset = ReadUInt32(bytes, offset + 0x00),
+                Length = ReadUInt32(bytes, offset + 0x04),
+                UncompressedLength = ReadUInt32(bytes, offset + 0x08),
+                LibraryIndex = ReadUInt32(bytes, offset + 0x0C),
+                InvertOffset = ReadInt32(bytes, offset + 0x10),
+                Width = ReadInt16(bytes, offset + 0x14),
+                Height = ReadInt16(bytes, offset + 0x16),
+                Reserved18 = ReadUInt32(bytes, offset + 0x18),
+                TagId = ReadUInt16(bytes, offset + 0x1C),
+                NumSprites = ReadInt16(bytes, offset + 0x1E),
+                SpriteOffsetX = ReadInt16(bytes, offset + 0x22),
+                SpriteOffsetY = ReadInt16(bytes, offset + 0x24),
+                CanReverse = bytes[offset + 0x30] != 0,
+                DrawType = bytes[offset + 0x32],
+                IsFullyCompressed = bytes[offset + 0x33] != 0,
+                IsExternal = bytes[offset + 0x34] != 0,
+                HasIsometricTop = bytes[offset + 0x35] != 0,
+                BitmapId = bytes[offset + 0x38],
+                SpeedId = bytes[offset + 0x3A],
+                PreviewAnimationFrame = bytes[offset + 0x3C],
+                HasLinkedVariant = bytes[offset + 0x3E] != 0,
+                AlphaOffset = hasAlpha ? ReadUInt32(bytes, offset + 0x40) : 0,
+                AlphaLength = hasAlpha ? ReadUInt32(bytes, offset + 0x44) : 0,
+            };
+        }
+
+        /// <summary>Reads the optional table of 48-byte group names after the image records (one per group number).</summary>
+        private static void ReadTrailingGroupNames(SgContainer container)
+        {
+            if (container.Header.MaxImageRecords <= 0)
+            {
+                return;
+            }
+
+            var recordSize = RecordSize(container.Header);
+            var trailingTableOffset = (long)RecordTableOffset + ((long)container.Header.MaxImageRecords * recordSize);
+            var trailingTableSize = SgConstants.TrailingGroupNameCount * SgConstants.TrailingGroupNameSize;
+            if (trailingTableOffset + trailingTableSize > container.Sg3Bytes.Length)
+            {
+                return;
+            }
+
+            for (var i = 0; i < SgConstants.TrailingGroupNameCount; i++)
+            {
+                var offset = (int)trailingTableOffset + (i * SgConstants.TrailingGroupNameSize);
+                var name = BinaryHelpers.ReadCString(container.Sg3Bytes, offset, SgConstants.TrailingGroupNameSize);
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    container.TrailingGroupNames[i] = name;
+                }
+            }
         }
 
         private static Tuple<int, int> GuessRaw555Dimensions(int byteLength)
@@ -1317,22 +1440,24 @@ namespace PharaohGameTools.Core
                 Offset = source.Offset,
                 Length = source.Length,
                 UncompressedLength = source.UncompressedLength,
+                LibraryIndex = source.LibraryIndex,
                 InvertOffset = source.InvertOffset,
                 Width = source.Width,
                 Height = source.Height,
-                GroupId = source.GroupId,
-                GroupIndex = source.GroupIndex,
+                Reserved18 = source.Reserved18,
+                TagId = source.TagId,
                 NumSprites = source.NumSprites,
                 SpriteOffsetX = source.SpriteOffsetX,
                 SpriteOffsetY = source.SpriteOffsetY,
                 CanReverse = source.CanReverse,
-                SpeedId = source.SpeedId,
+                DrawType = source.DrawType,
                 IsFullyCompressed = source.IsFullyCompressed,
                 IsExternal = source.IsExternal,
                 HasIsometricTop = source.HasIsometricTop,
-                Type = source.Type,
-                Flags = source.Flags == null ? new byte[4] : (byte[])source.Flags.Clone(),
                 BitmapId = source.BitmapId,
+                SpeedId = source.SpeedId,
+                PreviewAnimationFrame = source.PreviewAnimationFrame,
+                HasLinkedVariant = source.HasLinkedVariant,
                 AlphaOffset = source.AlphaOffset,
                 AlphaLength = source.AlphaLength,
             };
@@ -1358,34 +1483,10 @@ namespace PharaohGameTools.Core
             return BitConverter.ToInt32(data, offset);
         }
 
-        private static void WriteUInt16(byte[] data, int offset, ushort value)
-        {
-            var bytes = BitConverter.GetBytes(value);
-            Buffer.BlockCopy(bytes, 0, data, offset, 2);
-        }
-
-        private static void WriteInt16(byte[] data, int offset, short value)
-        {
-            var bytes = BitConverter.GetBytes(value);
-            Buffer.BlockCopy(bytes, 0, data, offset, 2);
-        }
-
         private static void WriteUInt32(byte[] data, int offset, uint value)
         {
             var bytes = BitConverter.GetBytes(value);
             Buffer.BlockCopy(bytes, 0, data, offset, 4);
-        }
-
-        private static void WriteInt32(byte[] data, int offset, int value)
-        {
-            var bytes = BitConverter.GetBytes(value);
-            Buffer.BlockCopy(bytes, 0, data, offset, 4);
-        }
-
-        private sealed class HeaderGroup
-        {
-            public int Id { get; set; }
-            public int Start { get; set; }
         }
     }
 }

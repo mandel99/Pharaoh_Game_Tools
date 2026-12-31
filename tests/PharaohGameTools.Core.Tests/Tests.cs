@@ -1,0 +1,611 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace PharaohGameTools.Core
+{
+    internal sealed class Rec
+    {
+        public uint Offset, Length, TopBytes;
+        public int Linked;
+        public short Width, Height, Frames, OffsetX, OffsetY;
+        public byte DrawType, BitmapId, Speed;
+        public bool Compressed, External, Top, Mirror, Reverse;
+    }
+
+    internal sealed class Sg3Builder
+    {
+        public uint Version = 0xD3;
+        public List<string> Bitmaps = new List<string>();
+        public short[] Groups = new short[300];
+        public List<Rec> Records = new List<Rec>();
+        public Dictionary<int, string> TailNames = new Dictionary<int, string>();
+
+        public byte[] Build()
+        {
+            var n = Records.Count;
+            var maxRecords = n + 1;
+            var size = 40680 + (maxRecords * 64) + (TailNames.Count > 0 ? 300 * 48 : 0);
+            var b = new byte[size];
+            W32(b, 4, Version);
+            W32(b, 12, (uint)maxRecords);
+            W32(b, 16, (uint)n);
+            W32(b, 20, (uint)Bitmaps.Count);
+            for (var g = 0; g < 300; g++) W16(b, 0x50 + g * 2, (ushort)Groups[g]);
+            for (var i = 0; i < Bitmaps.Count; i++)
+            {
+                var name = System.Text.Encoding.ASCII.GetBytes(Bitmaps[i]);
+                Buffer.BlockCopy(name, 0, b, 680 + i * 200, name.Length);
+            }
+
+            for (var i = 0; i < n; i++)
+            {
+                var r = Records[i];
+                var o = 40680 + (i + 1) * 64;
+                W32(b, o + 0, r.Offset); W32(b, o + 4, r.Length); W32(b, o + 8, r.TopBytes);
+                W32(b, o + 0x10, (uint)r.Linked);
+                W16(b, o + 0x14, (ushort)r.Width); W16(b, o + 0x16, (ushort)r.Height);
+                W16(b, o + 0x1E, (ushort)r.Frames); W16(b, o + 0x22, (ushort)r.OffsetX); W16(b, o + 0x24, (ushort)r.OffsetY);
+                b[o + 0x30] = (byte)(r.Reverse ? 1 : 0);
+                b[o + 0x32] = r.DrawType; b[o + 0x33] = (byte)(r.Compressed ? 1 : 0); b[o + 0x34] = (byte)(r.External ? 1 : 0);
+                b[o + 0x35] = (byte)(r.Top ? 1 : 0); b[o + 0x38] = r.BitmapId; b[o + 0x3A] = r.Speed; b[o + 0x3E] = (byte)(r.Mirror ? 1 : 0);
+            }
+
+            foreach (var pair in TailNames)
+            {
+                var name = System.Text.Encoding.ASCII.GetBytes(pair.Value);
+                Buffer.BlockCopy(name, 0, b, 40680 + maxRecords * 64 + pair.Key * 48, name.Length);
+            }
+
+            return b;
+        }
+
+        public static void W32(byte[] b, int o, uint v) { b[o] = (byte)v; b[o + 1] = (byte)(v >> 8); b[o + 2] = (byte)(v >> 16); b[o + 3] = (byte)(v >> 24); }
+        public static void W16(byte[] b, int o, ushort v) { b[o] = (byte)v; b[o + 1] = (byte)(v >> 8); }
+    }
+
+    internal static class Tests
+    {
+        private static int _failures;
+        private static int _checks;
+        private static readonly Random Rng = new Random(1234);
+
+        public static int Run()
+        {
+            var tests = new List<KeyValuePair<string, Action>>
+            {
+                T("group table and tail names", GroupTable),
+                T("raw round trip keeps bits", RawRoundTrip),
+                T("rle encoder rules", RleRules),
+                T("diamond round trip", DiamondRoundTrip),
+                T("footprint round trip", FootprintRoundTrip),
+                T("isometric top round trip", IsometricRoundTrip),
+                T("isometric edit", IsometricEdit),
+                T("mirror", MirrorTest),
+                T("save sequential internal", SaveSequential),
+                T("save external", SaveExternal),
+                T("tags and slots", TagsAndSlots),
+                T("system skip and runtime ids", SystemSkip),
+                T("classify", ClassifyTest),
+                T("animation", AnimationTest),
+            };
+
+            foreach (var test in tests)
+            {
+                var before = _failures;
+                try
+                {
+                    test.Value();
+                }
+                catch (Exception ex)
+                {
+                    _failures++;
+                    Console.WriteLine("  EXCEPTION " + ex);
+                }
+
+                Console.WriteLine((before == _failures ? "PASS " : "FAIL ") + test.Key);
+            }
+
+            Console.WriteLine(string.Format("{0} checks, {1} failures", _checks, _failures));
+            return _failures == 0 ? 0 : 1;
+        }
+
+        private static KeyValuePair<string, Action> T(string name, Action action) => new KeyValuePair<string, Action>(name, action);
+
+        private static void Check(bool condition, string message)
+        {
+            _checks++;
+            if (!condition)
+            {
+                _failures++;
+                Console.WriteLine("  failed: " + message);
+            }
+        }
+
+        private static void Eq<TValue>(TValue expected, TValue actual, string message)
+        {
+            Check(EqualityComparer<TValue>.Default.Equals(expected, actual), message + " expected " + expected + " got " + actual);
+        }
+
+        private static string TempDir()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "PharaohGameToolsTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        private static ushort RandomColor() => (ushort)Rng.Next(0, 0x7FFF);
+
+        private static SgPixels RandomPixels(int w, int h, double transparent)
+        {
+            var p = new SgPixels(w, h);
+            for (var i = 0; i < p.Argb.Length; i++)
+            {
+                if (Rng.NextDouble() < transparent) continue;
+                p.Argb[i] = SgImageCodec.Rgb555ToArgb(RandomColor());
+            }
+
+            return p;
+        }
+
+        private static ImageRecord Record(SgImageKind kind, int w, int h)
+        {
+            var r = new ImageRecord { Index = 1, Width = (short)w, Height = (short)h };
+            switch (kind)
+            {
+                case SgImageKind.Raw: r.DrawType = 1; break;
+                case SgImageKind.Compressed: r.DrawType = 0; r.IsFullyCompressed = true; break;
+                case SgImageKind.Diamond: r.DrawType = 30; break;
+                case SgImageKind.Footprint: r.DrawType = 30; break;
+                case SgImageKind.Isometric: r.DrawType = 30; r.HasIsometricTop = true; break;
+            }
+
+            return r;
+        }
+
+        private static SgDecodedImage RoundTrip(ImageRecord record, SgPixels pixels, out byte[] bytes)
+        {
+            var encoded = SgImageCodec.Encode(record, pixels, null);
+            bytes = encoded.Pixels;
+            record.Length = (uint)bytes.Length;
+            if (encoded.IsometricTopBytes.HasValue) record.UncompressedLength = encoded.IsometricTopBytes.Value;
+            return SgImageCodec.Decode(record, bytes, 0);
+        }
+
+        private static void GroupTable()
+        {
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("a.bmp");
+            for (var i = 0; i < 9; i++) b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, Length = 2, Offset = (uint)(4 + i * 2) });
+            b.Groups[0] = 1; b.Groups[1] = 4; b.Groups[5] = 7; b.Groups[7] = 4;
+            b.TailNames[5] = "SPR_TEST";
+            var dir = TempDir();
+            var path = Path.Combine(dir, "Unknown.sg3");
+            File.WriteAllBytes(path, b.Build());
+            var c = SgArchive.LoadFromSg3(path, dir);
+            Eq(10, c.Records.Count, "records incl. unused");
+            Eq(9, c.Images.Count, "images");
+            Eq(4, c.StructuralSubgroups.Count, "groups");
+            var groups = c.StructuralSubgroups;
+            Eq(0, groups[0].GroupNumber, "g0"); Eq(1, groups[0].StartImage, "g0 start"); Eq(3, groups[0].EndImage, "g0 end");
+            Eq(1, groups[1].GroupNumber, "g1"); Eq(0, groups[1].Count, "duplicate start is empty");
+            Eq(7, groups[2].GroupNumber, "g7"); Eq(4, groups[2].StartImage, "g7 start"); Eq(6, groups[2].EndImage, "g7 end");
+            Eq(5, groups[3].GroupNumber, "g5"); Eq(9, groups[3].EndImage, "last end");
+            Eq("SPR_TEST", groups[3].ExplicitTailName, "tail name by group number");
+            Eq("SPR_TEST", c.Images[8].GroupName, "tail name used");
+            Eq(4, c.TagCount, "tag count");
+            Eq(3, groups[2].TagOrdinal, "tag ordinal goes by group number (group 7 after group 5)");
+            Eq(2, groups[3].TagOrdinal, "tag ordinal of group 5");
+            Check(c.Images[4].Group == groups[2], "image 5 in group 7");
+            Check(c.LibrarySlot == null, "unknown library has no slot");
+        }
+
+        private static void RawRoundTrip()
+        {
+            var record = Record(SgImageKind.Raw, 5, 4);
+            var data = new byte[5 * 4 * 2];
+            for (var i = 0; i < 20; i++)
+            {
+                var v = i % 7 == 0 ? SgConstants.TransparentColor : (ushort)(RandomColor() | 0x8000);
+                data[i * 2] = (byte)v; data[i * 2 + 1] = (byte)(v >> 8);
+            }
+
+            record.Length = (uint)data.Length;
+            var decoded = SgImageCodec.Decode(record, data, 0);
+            Check(!decoded.Composite.IsOpaque(0), "key is transparent");
+            var same = SgImageCodec.Encode(record, decoded.Composite.Clone(), decoded);
+            Check(same.Pixels.SequenceEqual(data), "unchanged raw keeps every bit");
+            var changed = decoded.Composite.Clone();
+            changed.Argb[3] = SgImageCodec.Rgb555ToArgb(0x1234);
+            var enc = SgImageCodec.Encode(record, changed, decoded);
+            var v3 = (ushort)(enc.Pixels[6] | (enc.Pixels[7] << 8));
+            Eq((ushort)(0x1234 | 0x8000), v3, "changed pixel takes the shared high bit");
+            for (var i = 0; i < 20; i++) if (i != 3) Check(enc.Pixels[i * 2] == data[i * 2] && enc.Pixels[i * 2 + 1] == data[i * 2 + 1], "other pixels unchanged " + i);
+        }
+
+        private static void RleRules()
+        {
+            foreach (var size in new[] { Tuple.Create(40, 3), Tuple.Create(300, 2), Tuple.Create(1, 1), Tuple.Create(17, 5) })
+            {
+                var record = Record(SgImageKind.Compressed, size.Item1, size.Item2);
+                var pixels = RandomPixels(size.Item1, size.Item2, 0.3);
+                if (size.Item1 == 300)
+                {
+                    for (var x = 0; x < 300; x++) pixels.Argb[x] = 0;
+                    for (var x = 0; x < 300; x++) pixels.Argb[300 + x] = SgImageCodec.Rgb555ToArgb(0x0421);
+                }
+
+                byte[] bytes;
+                var decoded = RoundTrip(record, pixels, out bytes);
+                Check(SgImageCodec.LookTheSame(pixels, decoded.Composite), "rle round trip " + size);
+                var pos = 0;
+                for (var row = 0; row < size.Item2; row++)
+                {
+                    var x = 0;
+                    while (x < size.Item1)
+                    {
+                        var token = bytes[pos++];
+                        if (token == 255) { x += bytes[pos++]; continue; }
+                        Check(token >= 1 && token <= 16, "run within 1..16");
+                        x += token; pos += token * 2;
+                    }
+
+                    Eq(size.Item1, x, "row ends at the width");
+                }
+
+                Eq(bytes.Length, pos, "no extra bytes");
+                var again = SgImageCodec.Encode(record, decoded.Composite.Clone(), decoded);
+                Check(again.Pixels.SequenceEqual(bytes), "re-encode identical");
+            }
+        }
+
+        private static void DiamondRoundTrip()
+        {
+            var record = Record(SgImageKind.Diamond, 58, 40);
+            Eq(SgImageKind.Diamond, record.Kind, "kind");
+            Eq(30, SgImageLayout.DecodedHeight(record), "diamond height forced to 30");
+            var data = new byte[1800];
+            for (var i = 0; i < 900; i++) { var v = i % 50 == 0 ? SgConstants.TransparentColor : RandomColor(); data[i * 2] = (byte)v; data[i * 2 + 1] = (byte)(v >> 8); }
+            record.Length = 1800;
+            var decoded = SgImageCodec.Decode(record, data, 0);
+            Eq(58, decoded.Composite.Width, "w"); Eq(30, decoded.Composite.Height, "h");
+            Eq(900, decoded.Composite.Source.Count(x => x >= 0), "900 stored pixels");
+            Check(!decoded.Composite.IsOpaque(0), "corner transparent");
+            Check(decoded.Composite.Source[28] >= 0 && decoded.Composite.Source[29] >= 0 && decoded.Composite.Source[27] < 0 && decoded.Composite.Source[30] < 0, "top row is 2 wide at 28..29");
+            Check(decoded.Composite.IsOpaque(14 * 58 + 0) && decoded.Composite.IsOpaque(14 * 58 + 57), "middle row full width");
+            var enc = SgImageCodec.Encode(record, decoded.Composite.Clone(), decoded);
+            Check(enc.Pixels.SequenceEqual(data), "diamond identical");
+            var fresh = SgImageCodec.Encode(record, decoded.Composite.Clone(), null);
+            Check(fresh.Pixels.SequenceEqual(data), "diamond identical without original");
+        }
+
+        private static void FootprintRoundTrip()
+        {
+            foreach (var n in new[] { 2, 3, 6 })
+            {
+                var w = 60 * n - 2;
+                var record = Record(SgImageKind.Footprint, w, 30 * n);
+                Eq(SgImageKind.Footprint, record.Kind, "kind");
+                var data = new byte[n * n * 1800];
+                for (var i = 0; i < data.Length / 2; i++) { var v = RandomColor(); data[i * 2] = (byte)v; data[i * 2 + 1] = (byte)(v >> 8); }
+                record.Length = (uint)data.Length;
+                var decoded = SgImageCodec.Decode(record, data, 0);
+                Eq(n * n * 900, decoded.Composite.Source.Count(x => x >= 0), "every tile pixel lands on its own spot n=" + n);
+                var enc = SgImageCodec.Encode(record, decoded.Composite.Clone(), null);
+                Check(enc.Pixels.SequenceEqual(data), "footprint identical n=" + n);
+                var mask = SgImageLayout.FootprintMask(w, 30 * n, n);
+                Eq(n * n * 900, mask.Count(x => x), "mask size");
+            }
+        }
+
+        private static SgDecodedImage BuildIsometric(int n, int h, out ImageRecord record, out byte[] data)
+        {
+            var w = 60 * n - 2;
+            record = Record(SgImageKind.Isometric, w, h);
+            var tiles = new byte[n * n * 1800];
+            for (var i = 0; i < tiles.Length / 2; i++) { var v = RandomColor(); tiles[i * 2] = (byte)v; tiles[i * 2 + 1] = (byte)(v >> 8); }
+            var topRows = SgImageLayout.TopRows(h, n);
+            var top = RandomPixels(w, topRows, 0.5);
+            var plan = new SgPixels(w, h);
+            Array.Copy(top.Argb, plan.Argb, top.Argb.Length);
+            var topRecord = Record(SgImageKind.Compressed, w, topRows);
+            var topBytes = SgImageCodec.Encode(topRecord, top, null).Pixels;
+            data = tiles.Concat(topBytes).ToArray();
+            record.Length = (uint)data.Length;
+            record.UncompressedLength = (uint)tiles.Length;
+            return SgImageCodec.Decode(record, data, 0);
+        }
+
+        private static void IsometricRoundTrip()
+        {
+            foreach (var n in new[] { 1, 2, 3 })
+            {
+                ImageRecord record;
+                byte[] data;
+                var decoded = BuildIsometric(n, 30 * n + 40, out record, out data);
+                Eq(SgImageKind.Isometric, decoded.Kind, "kind");
+                Check(decoded.Top != null && decoded.Footprint != null, "layers");
+                var enc = SgImageCodec.Encode(record, decoded.Composite.Clone(), decoded);
+                Eq(record.UncompressedLength, enc.IsometricTopBytes ?? 0, "top bytes");
+                Check(enc.Pixels.SequenceEqual(data), "isometric identical n=" + n);
+            }
+        }
+
+        private static void IsometricEdit()
+        {
+            ImageRecord record;
+            byte[] data;
+            var decoded = BuildIsometric(2, 100, out record, out data);
+            var w = record.Width;
+            var mask = SgImageLayout.FootprintMask(w, 100, 2);
+            var changed = decoded.Composite.Clone();
+            // a pixel outside the diamonds in the top rows, one inside the diamonds below the top, and one over the diamonds where the top covers
+            var outside = 0;
+            var below = 99 * w + 58;
+            Check(mask[below], "below pixel in mask");
+            var covered = -1;
+            for (var p = 0; p < SgImageLayout.TopRows(100, 2) * w; p++) if (mask[p] && decoded.Top.IsOpaque(p)) { covered = p; break; }
+            Check(covered >= 0, "found a covered pixel");
+            changed.Argb[outside] = SgImageCodec.Rgb555ToArgb(0x1111);
+            changed.Argb[below] = SgImageCodec.Rgb555ToArgb(0x2222);
+            changed.Argb[covered] = SgImageCodec.Rgb555ToArgb(0x3333);
+            var enc = SgImageCodec.Encode(record, changed, decoded);
+            record.Length = (uint)enc.Pixels.Length;
+            record.UncompressedLength = enc.IsometricTopBytes.Value;
+            var again = SgImageCodec.Decode(record, enc.Pixels, 0);
+            Check(SgImageCodec.LookTheSame(changed, again.Composite), "edit shows after re-decode");
+            Check(again.Top.IsOpaque(covered), "covered pixel stays in the top");
+            Eq(0x3333, again.Footprint.Source[covered], "covered pixel also in the footprint");
+            Check(!again.Top.IsOpaque(below), "below pixel not in the top");
+        }
+
+        private static void MirrorTest()
+        {
+            var p = new SgPixels(3, 2);
+            p.Argb[0] = 0xFF000001; p.Argb[2] = 0xFF000003; p.Argb[3] = 0xFF000004;
+            var m = SgImageCodec.Mirror(p);
+            Eq(4, m.Width, "one column wider");
+            Check(!m.IsOpaque(0) && !m.IsOpaque(4), "first column empty");
+            Eq(0xFF000003u, m.Argb[1], "row 0 x1"); Eq(0xFF000001u, m.Argb[3], "row 0 x3"); Eq(0xFF000004u, m.Argb[7], "row 1 x3");
+        }
+
+        private static byte[] Pix(ushort[] values)
+        {
+            var b = new byte[values.Length * 2];
+            for (var i = 0; i < values.Length; i++) { b[i * 2] = (byte)values[i]; b[i * 2 + 1] = (byte)(values[i] >> 8); }
+            return b;
+        }
+
+        private static void SaveSequential()
+        {
+            var dir = TempDir();
+            var raw1 = Pix(new ushort[] { 1, 2, 3, 4 });
+            var rleRecord = Record(SgImageKind.Compressed, 3, 2);
+            var rlePixels = RandomPixels(3, 2, 0.3);
+            var rle = SgImageCodec.Encode(rleRecord, rlePixels, null).Pixels;
+            var raw2 = Pix(new ushort[] { 9 });
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("x.bmp");
+            b.Records.Add(new Rec { Width = 2, Height = 2, DrawType = 1, Offset = 4, Length = (uint)raw1.Length });
+            b.Records.Add(new Rec { Width = 3, Height = 2, DrawType = 0, Compressed = true, Offset = (uint)(4 + raw1.Length), Length = (uint)rle.Length });
+            b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, Offset = (uint)(4 + raw1.Length + rle.Length), Length = 2 });
+            b.Records.Add(new Rec { Width = 3, Height = 2, DrawType = 0, Compressed = true, Mirror = true, Linked = -2 });
+            b.Groups[0] = 1;
+            var tail = new byte[] { 0xAA, 0xBB };
+            var file555 = new byte[] { 0, 0, 0, 0 }.Concat(raw1).Concat(rle).Concat(raw2).Concat(tail).ToArray();
+            var sg3 = b.Build();
+            Sg3Builder.W32(sg3, 32, (uint)file555.Length);
+            File.WriteAllBytes(Path.Combine(dir, "Lib.sg3"), sg3);
+            File.WriteAllBytes(Path.Combine(dir, "Lib.555"), file555);
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Lib.sg3"), dir);
+            Eq(4, c.Images.Count, "images");
+            var decodedMirror = SgArchive.DecodeOriginal(c, 4);
+            Eq(4, decodedMirror.Composite.Width, "mirror is one wider");
+            Check(SgArchive.GetReplaceBlocker(c, c.Images[3]) != null, "mirror cannot be replaced");
+
+            var bigger = RandomPixels(3, 2, 0);
+            var output = Path.Combine(dir, "out");
+            SgArchive.SaveContainer(c, output, e => e.Record.Index == 2 ? bigger : null);
+            var reloaded = SgArchive.LoadFromSg3(Path.Combine(output, "Lib.sg3"), output);
+            var bytes = File.ReadAllBytes(Path.Combine(output, "Lib.555"));
+            Check(SgArchive.IsSequentialLayout(reloaded.Records.Skip(1).ToList(), bytes.Length), "saved 555 is sequential");
+            Check(SgImageCodec.LookTheSame(bigger, SgArchive.DecodeOriginal(reloaded, 2).Composite), "replaced image decodes");
+            Eq(9, SgArchive.DecodeOriginal(reloaded, 3).Composite.Source[0], "next image moved with the cursor");
+            Eq((byte)0xBB, bytes[bytes.Length - 1], "tail kept");
+            Eq((uint)bytes.Length, BitConverter.ToUInt32(File.ReadAllBytes(Path.Combine(output, "Lib.sg3")), 32), "header 555 size");
+            Check(SgImageCodec.LookTheSame(SgImageCodec.Mirror(bigger), SgArchive.DecodeOriginal(reloaded, 4).Composite), "mirror follows");
+
+            var noChange = Path.Combine(dir, "same");
+            SgArchive.SaveContainer(c, noChange, e => e.Record.Index == 2 ? SgArchive.DecodeOriginal(c, 2).Composite : null);
+            Check(File.ReadAllBytes(Path.Combine(noChange, "Lib.555")).SequenceEqual(file555), "unchanged replacement keeps the file");
+            Check(File.ReadAllBytes(Path.Combine(noChange, "Lib.sg3")).SequenceEqual(sg3), "unchanged replacement keeps the sg3");
+        }
+
+        private static void SaveExternal()
+        {
+            var dir = TempDir();
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("Lib.bmp");
+            b.Bitmaps.Add("Big.bmp");
+            var ext = new byte[] { 7, 7 }.Concat(Pix(new ushort[] { 1, 2, 3, 4 })).Concat(Pix(new ushort[] { 5, 6 })).ToArray();
+            b.Records.Add(new Rec { Width = 2, Height = 2, DrawType = 0, External = true, BitmapId = 1, Offset = 3, Length = 8 });
+            b.Records.Add(new Rec { Width = 2, Height = 1, DrawType = 0, External = true, BitmapId = 1, Offset = 11, Length = 4 });
+            b.Groups[0] = 1;
+            File.WriteAllBytes(Path.Combine(dir, "Lib.sg3"), b.Build());
+            File.WriteAllBytes(Path.Combine(dir, "Big.555"), ext);
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Lib.sg3"), dir);
+            Eq("Big.555", c.Images[0].Source555Name, "external source by bitmap id");
+            Eq(1, SgArchive.DecodeOriginal(c, 1).Composite.Source[0], "offset minus one");
+            var replacement = RandomPixels(2, 2, 0);
+            var output = Path.Combine(dir, "out");
+            SgArchive.SaveContainer(c, output, e => e.Record.Index == 1 ? replacement : null);
+            var saved = File.ReadAllBytes(Path.Combine(output, "Big.555"));
+            Eq(ext.Length, saved.Length, "same size replacement written in place");
+            var reloaded = SgArchive.LoadFromSg3(Path.Combine(output, "Lib.sg3"), output);
+            Check(SgImageCodec.LookTheSame(replacement, SgArchive.DecodeOriginal(reloaded, 1).Composite), "in place decodes");
+            Eq(5, SgArchive.DecodeOriginal(reloaded, 2).Composite.Source[0], "other external image untouched");
+
+            var compressed = new Sg3Builder();
+            compressed.Bitmaps.Add("Big.bmp");
+            compressed.Records.Add(new Rec { Width = 2, Height = 2, DrawType = 0, Compressed = true, External = true, BitmapId = 0, Offset = 1, Length = 4 });
+            compressed.Records.Add(new Rec { Width = 2, Height = 2, DrawType = 0, Compressed = true, External = true, BitmapId = 0, Offset = 1, Length = 4 });
+            var dir2 = TempDir();
+            File.WriteAllBytes(Path.Combine(dir2, "C.sg3"), compressed.Build());
+            File.WriteAllBytes(Path.Combine(dir2, "Big.555"), new byte[] { 255, 2, 255, 2 });
+            var c2 = SgArchive.LoadFromSg3(Path.Combine(dir2, "C.sg3"), dir2);
+            var full = RandomPixels(2, 2, 0);
+            SgArchive.SaveContainer(c2, Path.Combine(dir2, "out"), e => e.Record.Index == 1 ? full : null);
+            var r2 = SgArchive.LoadFromSg3(Path.Combine(dir2, "out", "C.sg3"), Path.Combine(dir2, "out"));
+            Check(SgImageCodec.LookTheSame(full, SgArchive.DecodeOriginal(r2, 1).Composite), "shared span appended");
+            Check(!SgArchive.DecodeOriginal(r2, 2).Composite.IsOpaque(0), "shared span still serves the other image");
+            Eq(5u, r2.Records[1].Offset, "appended offset plus one");
+        }
+
+        private static void TagsAndSlots()
+        {
+            var dir = TempDir();
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("ambient.bmp");
+            for (var i = 0; i < 60; i++) b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1 });
+            for (var g = 0; g < 57; g++) b.Groups[g] = (short)(g + 1);
+            File.WriteAllBytes(Path.Combine(dir, "SprAmbient.sg3"), b.Build());
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "SprAmbient.sg3"), dir);
+            Eq(12, c.LibrarySlot ?? -1, "slot");
+            Eq(0x241, c.FirstTag ?? -1, "first tag");
+            Eq(57, c.ExpectedTagCount ?? -1, "expected tags");
+            Check(c.TagsMatchSlot, "tags match");
+            Eq(577, c.StructuralSubgroups[0].TagId ?? -1, "first group tag");
+            Eq("WaterDrift", c.StructuralSubgroups[0].TagName, "tag name");
+            Check(c.FirstRuntimeImage == null, "runtime ids unknown without boot libraries");
+
+            Check(SgLibraryCatalog.GetCandidateSlots("SEAPEOPLE").SequenceEqual(new[] { 2 }), "enemy slot");
+            Check(SgLibraryCatalog.GetCandidateSlots("SPHINX3C").SequenceEqual(new[] { 7 }), "sphinx slot");
+            Check(SgLibraryCatalog.GetCandidateSlots("TombThutFin").SequenceEqual(new[] { 25 }), "tomb slot");
+            Check(SgLibraryCatalog.GetCandidateSlots("LibMainDummy").SequenceEqual(new[] { 20, 21, 22 }), "lib main dummy");
+            Check(SgLibraryCatalog.GetCandidateSlots("TombTut").SequenceEqual(new[] { 27 }), "tut");
+            Eq(39, SgLibraryCatalog.FirstTag(1), "SprMain first tag");
+            Eq(214, SgLibraryCatalog.ExpectedTagCount(1), "SprMain tags");
+            Eq(17, SgLibraryCatalog.ExpectedTagCount(2), "enemy tags");
+            Eq("HunterSpear", SgLibraryCatalog.GetTagName(39), "tag 39");
+        }
+
+        private static void SystemSkip()
+        {
+            var dir = TempDir();
+            var unloaded = new Sg3Builder();
+            unloaded.Bitmaps.Add("system.bmp");
+            for (var i = 0; i < 250; i++) unloaded.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1 });
+            unloaded.Groups[0] = 1;
+            File.WriteAllBytes(Path.Combine(dir, "Pharaoh_Unloaded.sg3"), unloaded.Build());
+
+            var main = new Sg3Builder();
+            main.Bitmaps.Add("system.bmp");
+            main.Bitmaps.Add("hunter.bmp");
+            for (var i = 0; i < 230; i++) main.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, BitmapId = (byte)(i < 200 ? 0 : 1) });
+            main.Groups[0] = 150;
+            main.Groups[1] = 201;
+            main.Groups[2] = 211;
+            File.WriteAllBytes(Path.Combine(dir, "SprMain.sg3"), main.Build());
+
+            var u = SgArchive.LoadFromSg3(Path.Combine(dir, "Pharaoh_Unloaded.sg3"), dir);
+            Check(!u.GameSkipsSystemImages && !u.HasSystemBlock, "slot 0 keeps its system images");
+            Eq(1, u.FirstRuntimeImage ?? -1, "slot 0 starts at 1");
+
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "SprMain.sg3"), dir);
+            Check(c.GameSkipsSystemImages, "skips system images");
+            Check(c.HasSystemBlock, "system block");
+            Eq(4, c.StructuralSubgroups.Count, "system block + 3 groups");
+            Eq(2, c.TagCount, "group starting at 150 takes no tag");
+            Eq(-1, c.StructuralSubgroups[1].TagOrdinal, "no tag for 150");
+            Eq(39, c.StructuralSubgroups[2].TagId ?? -1, "201 takes the first tag");
+            Eq(251, c.FirstRuntimeImage ?? -1, "after the 250 images of slot 0");
+            Eq(251, c.Images[200].Resolution.RuntimeImageId ?? -1, "image 201 is runtime 251");
+            Check(c.Images[100].Resolution.RuntimeImageId == null, "system images have no runtime id");
+            Check(SgArchive.GetReplaceBlocker(c, c.Images[0]) != null, "system image blocked");
+            Check(c.Images[0].IsSystemImage, "system image flagged");
+        }
+
+        private static void ClassifyTest()
+        {
+            Eq(SgImageKind.Empty, new ImageRecord { DrawType = 30, Width = 26, Height = 14 }.Kind, "26 not drawn");
+            Eq(SgImageKind.Raw, new ImageRecord { DrawType = 30, Width = 60, Height = 30 }.Kind, "odd iso width raw");
+            Eq(SgImageKind.Compressed, new ImageRecord { DrawType = 20, Width = 5, Height = 5 }.Kind, "compressed colour");
+            Eq(SgImageKind.Raw, new ImageRecord { DrawType = 30, Width = 58, Height = 30, IsExternal = true }.Kind, "external raw");
+            Eq(SgImageKind.Isometric, new ImageRecord { DrawType = 30, Width = 118, Height = 90, HasIsometricTop = true }.Kind, "iso");
+        }
+
+        private static void AnimationTest()
+        {
+            var dir = TempDir();
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("anim.bmp");
+            // group 0: building base (58-wide diamond) with 3 frames at offset (10, 5), then a still image
+            b.Records.Add(new Rec { Width = 58, Height = 30, DrawType = 30, Length = 1800, Frames = 3, OffsetX = 10, OffsetY = 5, Speed = 4, Reverse = true });
+            for (var i = 0; i < 3; i++) b.Records.Add(new Rec { Width = 8, Height = 6, DrawType = 0, Compressed = true, Length = 0 });
+            b.Records.Add(new Rec { Width = 4, Height = 4, DrawType = 1, Length = 32 });
+            // group 1: walker group of 2 frames x 8 facings with offsets
+            for (var i = 0; i < 16; i++) b.Records.Add(new Rec { Width = 20, Height = 30, DrawType = 0, Compressed = true, OffsetX = (short)(10 + i), OffsetY = 25 });
+            // group 2: 8 corpse frames
+            for (var i = 0; i < 8; i++) b.Records.Add(new Rec { Width = 20, Height = 10, DrawType = 0, Compressed = true, OffsetX = 10, OffsetY = 5 });
+            b.Groups[0] = 1; b.Groups[1] = 6; b.Groups[2] = 22;
+            File.WriteAllBytes(Path.Combine(dir, "Anim.sg3"), b.Build());
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Anim.sg3"), dir);
+
+            var plan = SgAnimation.Find(c, c.Images[2]);
+            Eq(SgAnimationKind.Building, plan.Kind, "building from a frame");
+            Eq(1, plan.BaseImage ?? -1, "base");
+            Eq(3, plan.Frames.Count, "frames");
+            Eq(10, plan.Frames[0].X, "frame x at base offset");
+            Eq(5, plan.Frames[2].Y, "frame y at base offset");
+            Check(plan.PingPong, "reverse");
+            Eq(80, plan.IntervalMs, "speed 4 = 80 ms");
+            Eq(new System.Drawing.Rectangle(0, 0, 58, 30), plan.Bounds, "bounds");
+            Eq(SgAnimationKind.Building, SgAnimation.Find(c, c.Images[0]).Kind, "building from the base");
+            Eq(SgAnimationKind.Static, SgAnimation.Find(c, c.Images[4]).Kind, "image after the frames is still");
+
+            var walk = SgAnimation.Find(c, c.Images[5 + 3]);
+            Eq(SgAnimationKind.Facing, walk.Kind, "walker facing");
+            Eq(3, walk.Facing, "facing of image 9");
+            Eq(2, walk.Frames.Count, "two frames");
+            Eq(9, walk.Frames[0].Image, "first frame");
+            Eq(17, walk.Frames[1].Image, "second frame");
+            Eq(-13, walk.Frames[0].X, "own offset");
+
+            var corpse = SgAnimation.Find(c, c.Images[23]);
+            Eq(SgAnimationKind.Sequence, corpse.Kind, "8 frames play as one sequence");
+            Eq(8, corpse.Frames.Count, "corpse frames");
+
+            // water tiles of the terrain library
+            var slot = SgLibraryCatalog.GetCandidateSlots("Pharaoh_Terrain")[0];
+            var first = SgLibraryCatalog.FirstTag(slot);
+            var tags = SgLibraryCatalog.ExpectedTagCount(slot);
+            Check(first <= 516 && 558 < first + tags, "water tags in the terrain slot");
+            var t = new Sg3Builder();
+            t.Bitmaps.Add("land.bmp");
+            var next = 1;
+            for (var g = 0; g < tags; g++)
+            {
+                var size = first + g == 516 ? 12 : first + g == 558 ? 90 : 1;
+                t.Groups[g] = (short)next;
+                for (var i = 0; i < size; i++) t.Records.Add(new Rec { Width = 58, Height = 30, DrawType = 30, Length = 1800 });
+                next += size;
+            }
+            File.WriteAllBytes(Path.Combine(dir, "Pharaoh_Terrain.sg3"), t.Build());
+            var terrain = SgArchive.LoadFromSg3(Path.Combine(dir, "Pharaoh_Terrain.sg3"), dir);
+            Check(terrain.TagsMatchSlot, "terrain tags match");
+            var shallowGroup = terrain.StructuralSubgroups.First(x => x.TagId == 516);
+            var shallow = SgAnimation.Find(terrain, terrain.Images[shallowGroup.StartImage + 2 - 1]);
+            Eq(SgAnimationKind.Water, shallow.Kind, "shallow water");
+            Eq(shallowGroup.StartImage, shallow.Frames[0].Image, "shallow first");
+            Eq(shallowGroup.StartImage + 5, shallow.Frames[5].Image, "shallow last");
+            Eq(2, shallow.IndexOfImage(shallowGroup.StartImage + 2), "selected frame");
+            Eq(SgAnimationKind.Static, SgAnimation.Find(terrain, terrain.Images[shallowGroup.StartImage + 7 - 1]).Kind, "shore image is still");
+            var deepGroup = terrain.StructuralSubgroups.First(x => x.TagId == 558);
+            var deep = SgAnimation.Find(terrain, terrain.Images[deepGroup.StartImage + 33 - 1]);
+            Eq(SgAnimationKind.Water, deep.Kind, "deep water");
+            Eq(deepGroup.StartImage + 3, deep.Frames[0].Image, "deep first");
+            Eq(deepGroup.StartImage + 78, deep.Frames[5].Image, "deep last");
+        }
+    }
+}
