@@ -91,6 +91,9 @@ namespace PharaohGameTools.Core
                 T("animation", AnimationTest),
                 T("png round trip", PngRoundTrip),
                 T("batch export and import", BatchRoundTrip),
+                T("save follows the game's reading order", SaveGameReadOrder),
+                T("save and read-only files", SaveOverReadOnly),
+                T("batch import of image ids from 10000", BatchLargeIds),
             };
 
             foreach (var test in tests)
@@ -589,6 +592,188 @@ namespace PharaohGameTools.Core
             var pixels = ImagingCodec.DecodeImage(saved, saved.Images[0]);
             Eq(0xFF00F800u, pixels.Argb[5] & 0xFFF8F8F8u, "edited pixel saved");
             Eq(ImagingCodec.DecodeImage(c, c.Images[0]).Argb[0], pixels.Argb[0], "other pixels kept");
+        }
+
+        private static void SaveGameReadOrder()
+        {
+            // The game reads the images of the library's own .555 file one after another from byte 4 and ignores
+            // their stored offsets. Some records of the "Dummy" libraries store offset 0, and a record without
+            // pixels can store anything.
+            var dir = TempDir();
+            var raw1 = Pix(new ushort[] { 1, 2, 3, 4 });
+            var sparse = new SgPixels(3, 2);
+            sparse.Argb[0] = SgImageCodec.Rgb555ToArgb(0x1234);
+            var rle = SgImageCodec.Encode(Record(SgImageKind.Compressed, 3, 2), sparse, null).Pixels;
+            var raw4 = Pix(new ushort[] { 0x7FE0 });
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("x.bmp");
+            b.Records.Add(new Rec { Width = 2, Height = 2, DrawType = 1, Offset = 4, Length = (uint)raw1.Length });
+            b.Records.Add(new Rec { Width = 3, Height = 2, DrawType = 0, Compressed = true, Offset = (uint)(4 + raw1.Length), Length = (uint)rle.Length });
+            b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, Offset = 9999, Length = 0 });
+            b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, Offset = 0, Length = 2 });
+            b.Groups[0] = 1;
+            var file555 = new byte[4].Concat(raw1).Concat(rle).Concat(raw4).ToArray();
+            var sg3 = b.Build();
+            Sg3Builder.W32(sg3, 28, (uint)(file555.Length - 4 + 100));
+            Sg3Builder.W32(sg3, 32, (uint)(file555.Length - 4));
+            Sg3Builder.W32(sg3, 36, 100);
+            File.WriteAllBytes(Path.Combine(dir, "Lib.sg3"), sg3);
+            File.WriteAllBytes(Path.Combine(dir, "Lib.555"), file555);
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Lib.sg3"), dir);
+            Eq(0x7FE0, SgArchive.DecodeOriginal(c, 4).Composite.Source[0], "an image with stored offset 0 is read where the game reads it");
+
+            // Its replacement is written to that place, and the .sg3 file then stores the offset.
+            var one = new SgPixels(1, 1);
+            one.Argb[0] = SgImageCodec.Rgb555ToArgb(0x001F);
+            var out1 = Path.Combine(dir, "out1");
+            SgArchive.SaveContainer(c, out1, e => e.Record.Index == 4 ? one : null);
+            var saved555 = File.ReadAllBytes(Path.Combine(out1, "Lib.555"));
+            Eq(file555.Length, saved555.Length, "file size kept");
+            Eq(0x001F, saved555[saved555.Length - 2] | (saved555[saved555.Length - 1] << 8), "replacement is where the game reads the image");
+            var savedSg3 = File.ReadAllBytes(Path.Combine(out1, "Lib.sg3"));
+            Eq((uint)(file555.Length - 2), BitConverter.ToUInt32(savedSg3, 40680 + (4 * 64)), "stored offset corrected");
+            Eq(9999u, BitConverter.ToUInt32(savedSg3, 40680 + (3 * 64)), "record without pixels keeps its stored offset");
+
+            // A bigger image before it moves it, and a record without pixels gets some.
+            var full = RandomPixels(3, 2, 0);
+            var out2 = Path.Combine(dir, "out2");
+            SgArchive.SaveContainer(c, out2, e => e.Record.Index == 2 ? full : e.Record.Index == 3 ? one : null);
+            var r = SgArchive.LoadFromSg3(Path.Combine(out2, "Lib.sg3"), out2);
+            var bytes2 = File.ReadAllBytes(Path.Combine(out2, "Lib.555"));
+            Eq(4L + r.Records.Skip(1).Sum(x => (long)x.Length), (long)bytes2.Length, "the file is its header and its images");
+            Check(SgImageCodec.LookTheSame(full, SgArchive.DecodeOriginal(r, 2).Composite), "bigger image decodes");
+            Eq(0x001F, SgArchive.DecodeOriginal(r, 3).Composite.Source[0], "record without pixels got its pixel");
+            Eq(0x7FE0, SgArchive.DecodeOriginal(r, 4).Composite.Source[0], "the image behind them moved");
+            var sg3b = File.ReadAllBytes(Path.Combine(out2, "Lib.sg3"));
+            long cursor = 4;
+            for (var i = 1; i <= 4; i++)
+            {
+                var length = BitConverter.ToUInt32(sg3b, 40680 + (i * 64) + 4);
+                if (i >= 3)
+                {
+                    Eq(i == 3 ? 0x001F : 0x7FE0, bytes2[cursor] | (bytes2[cursor + 1] << 8), "image " + i + " read like the game reads it");
+                    Eq((uint)cursor, BitConverter.ToUInt32(sg3b, 40680 + (i * 64)), "image " + i + " stored offset");
+                }
+
+                cursor += length;
+            }
+
+            Eq((uint)(bytes2.Length - 4), BitConverter.ToUInt32(sg3b, 32), "header counts the bytes of the own .555 file");
+            Eq((uint)(bytes2.Length - 4 + 100), BitConverter.ToUInt32(sg3b, 28), "header total follows");
+        }
+
+        private static void SaveOverReadOnly()
+        {
+            // Game files copied from the CD are read-only. A save must not pass that on to its output, and a
+            // file it cannot replace must stop it before anything is written.
+            var dir = TempDir();
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("Lib.bmp");
+            b.Bitmaps.Add("Big.bmp");
+            b.Records.Add(new Rec { Width = 2, Height = 1, DrawType = 1, Offset = 4, Length = 4 });
+            b.Records.Add(new Rec { Width = 2, Height = 1, DrawType = 0, Compressed = true, Offset = 8, Length = 2 });
+            b.Records.Add(new Rec { Width = 2, Height = 1, DrawType = 0, External = true, BitmapId = 1, Offset = 1, Length = 4 });
+            b.Groups[0] = 1;
+            var sg3 = b.Build();
+            var names = new[] { "Lib.sg3", "Lib.555", "Big.555" };
+            File.WriteAllBytes(Path.Combine(dir, names[0]), sg3);
+            File.WriteAllBytes(Path.Combine(dir, names[1]), new byte[4].Concat(Pix(new ushort[] { 1, 2 })).Concat(new byte[] { 255, 2 }).ToArray());
+            File.WriteAllBytes(Path.Combine(dir, names[2]), Pix(new ushort[] { 5, 6 }));
+            foreach (var name in names)
+            {
+                File.SetAttributes(Path.Combine(dir, name), FileAttributes.ReadOnly);
+            }
+
+            try
+            {
+                var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Lib.sg3"), dir);
+                var output = Path.Combine(dir, "out");
+                var first = RandomPixels(2, 1, 0);
+                SgArchive.SaveContainer(c, output, e => e.Record.Index == 1 ? first : null);
+                Check((File.GetAttributes(Path.Combine(output, "Big.555")) & FileAttributes.ReadOnly) == 0, "a copied pixel file is writable");
+
+                // Saving into the same folder again works, also when the copied file changes this time.
+                var second = RandomPixels(2, 1, 0);
+                SgArchive.SaveContainer(c, output, e => e.Record.Index == 1 ? first : e.Record.Index == 3 ? second : null);
+                var reloaded = SgArchive.LoadFromSg3(Path.Combine(output, "Lib.sg3"), output);
+                Check(SgImageCodec.LookTheSame(first, SgArchive.DecodeOriginal(reloaded, 1).Composite), "first replacement kept by the second save");
+                Check(SgImageCodec.LookTheSame(second, SgArchive.DecodeOriginal(reloaded, 3).Composite), "second save replaced the copied file");
+
+                // A read-only file in the output folder refuses the whole save.
+                var sg3Before = File.ReadAllBytes(Path.Combine(output, "Lib.sg3"));
+                File.SetAttributes(Path.Combine(output, "Lib.555"), FileAttributes.ReadOnly);
+                var third = RandomPixels(2, 1, 0);
+                var refused = false;
+                try
+                {
+                    SgArchive.SaveContainer(c, output, e => e.Record.Index == 2 ? third : null);
+                }
+                catch (IOException)
+                {
+                    refused = true;
+                }
+
+                Check(refused, "a read-only file in the output folder refuses the save");
+                Check(File.ReadAllBytes(Path.Combine(output, "Lib.sg3")).SequenceEqual(sg3Before), "a refused save leaves the sg3 as it was");
+                Eq(0, Directory.GetFiles(output, "*.saving").Length, "no temporary file left");
+
+                // The same holds for the folder the library was opened from.
+                refused = false;
+                try
+                {
+                    SgArchive.SaveContainer(c, dir, e => e.Record.Index == 2 ? third : null);
+                }
+                catch (IOException)
+                {
+                    refused = true;
+                }
+
+                Check(refused, "read-only originals are not overwritten");
+                Check(File.ReadAllBytes(Path.Combine(dir, "Lib.sg3")).SequenceEqual(sg3), "the original sg3 is untouched");
+            }
+            finally
+            {
+                foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                }
+            }
+        }
+
+        private static void BatchLargeIds()
+        {
+            // SprMain.sg3 has more than 9999 images; the PNG files of the last ones have five digits in their names.
+            var dir = TempDir();
+            const int count = 10001;
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("many.bmp");
+            var data = new byte[4 + (count * 2)];
+            for (var i = 0; i < count; i++)
+            {
+                b.Records.Add(new Rec { Width = 1, Height = 1, DrawType = 1, Offset = (uint)(4 + (i * 2)), Length = 2 });
+                data[4 + (i * 2)] = 1;
+            }
+
+            b.Groups[0] = 1;
+            File.WriteAllBytes(Path.Combine(dir, "Many.sg3"), b.Build());
+            File.WriteAllBytes(Path.Combine(dir, "Many.555"), data);
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Many.sg3"), dir);
+            Eq(count, c.Images.Count, "images");
+
+            var workspace = Path.Combine(dir, "workspace");
+            Directory.CreateDirectory(Path.Combine(workspace, "many"));
+            var pixel = new SgPixels(1, 1);
+            pixel.Argb[0] = 0xFF00FF00;
+            foreach (var id in new[] { 9999, 10000, 10002 })
+            {
+                SgPng.Save(pixel, Path.Combine(workspace, "many", id.ToString("D4") + ".png"));
+            }
+
+            var result = BatchWorkspace.ApplyImport(c, workspace);
+            Eq(3, result.ChangedCount, "png files with five digits are imported");
+            Check(c.Images[9997].ReplacementPixels != null, "image 9998 from 9999.png");
+            Check(c.Images[9998].ReplacementPixels != null, "image 9999 from 10000.png");
+            Check(c.Images[10000].ReplacementPixels != null, "image 10001 from 10002.png");
         }
 
         private static void AnimationTest()

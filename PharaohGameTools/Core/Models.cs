@@ -68,8 +68,14 @@ namespace PharaohGameTools.Core
     internal sealed class ImageRecord
     {
         public int Index { get; set; }
-        /// <summary>+0x00 offset of the pixels in the .555 file; for external images the stored value is the offset plus one.</summary>
+        /// <summary>
+        /// +0x00 offset of the pixels in the .555 file; for external images the stored value is the offset plus one.
+        /// For an image of the library's own .555 file this is where the game reads it, which is not always
+        /// the stored value (see SgArchive.ApplyGameReadOrder).
+        /// </summary>
         public uint Offset { get; set; }
+        /// <summary>The value of +0x00 as the .sg3 file stores it.</summary>
+        public uint StoredOffset { get; set; }
         /// <summary>+0x04 bytes of pixel data.</summary>
         public uint Length { get; set; }
         /// <summary>+0x08 bytes of the footprint diamonds before the run-length top of an isometric image.</summary>

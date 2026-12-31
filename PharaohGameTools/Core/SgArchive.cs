@@ -35,6 +35,7 @@ namespace PharaohGameTools.Core
             ReadImageRecords(container);
             ReadTrailingGroupNames(container);
             Index555Files(container, sourceDirectory);
+            ApplyGameReadOrder(container);
             IdentifyLibrary(container);
             BuildGroups(container);
             BuildImageEntries(container);
@@ -303,8 +304,7 @@ namespace PharaohGameTools.Core
             }
 
             var outPath = Path.Combine(outputDirectory, Path.GetFileName(container.SourcePath));
-            File.WriteAllBytes(outPath, bytes);
-            result.WrittenFiles.Add(outPath);
+            WriteFiles(new List<PendingFile> { new PendingFile { Path = outPath, Bytes = bytes } }, result);
             container.HasPendingChanges = false;
             return result;
         }
@@ -337,7 +337,8 @@ namespace PharaohGameTools.Core
                 }
             }
 
-            var updated = container.Records.Select(CloneRecord).ToList();
+            // What the .sg3 file stores for every record. Only what a rebuilt or patched .555 file changes is written back.
+            var updated = container.Records.Select(StoredCopy).ToList();
             var recordsByFile = new Dictionary<string, List<ImageRecord>>(StringComparer.OrdinalIgnoreCase);
             for (var i = 1; i < container.Records.Count; i++)
             {
@@ -389,7 +390,7 @@ namespace PharaohGameTools.Core
             {
                 var before = container.Records[i];
                 var rec = updated[i];
-                if (before.Offset == rec.Offset && before.Length == rec.Length && before.UncompressedLength == rec.UncompressedLength
+                if (before.StoredOffset == rec.Offset && before.Length == rec.Length && before.UncompressedLength == rec.UncompressedLength
                     && before.AlphaOffset == rec.AlphaOffset && before.AlphaLength == rec.AlphaLength)
                 {
                     continue;
@@ -409,37 +410,146 @@ namespace PharaohGameTools.Core
             byte[] rebuiltInternal;
             if (internalPath != null && outputs.TryGetValue(internalPath, out rebuiltInternal) && rebuiltInternal != null)
             {
-                var originalInternal = GetSourceBytes(container, internalPath);
-                if (container.Header.FileSize555 == (uint)originalInternal.Length)
-                {
-                    WriteUInt32(updatedSg3, 32, (uint)rebuiltInternal.Length);
-                }
+                UpdateHeaderSizes(updatedSg3, container.Header, GetSourceBytes(container, internalPath).Length, rebuiltInternal.Length);
             }
 
-            var sg3Out = Path.Combine(outputDirectory, Path.GetFileName(container.SourcePath));
-            File.WriteAllBytes(sg3Out, updatedSg3);
-            result.WrittenFiles.Add(sg3Out);
-
+            var files = new List<PendingFile>
+            {
+                new PendingFile { Path = Path.Combine(outputDirectory, Path.GetFileName(container.SourcePath)), Bytes = updatedSg3 }
+            };
             foreach (var pair in outputs)
             {
                 var outPath = Path.Combine(outputDirectory, Path.GetFileName(pair.Key));
-                if (pair.Value == null)
+                if (pair.Value != null)
                 {
-                    if (!SamePath(outPath, pair.Key) && File.Exists(pair.Key))
-                    {
-                        File.Copy(pair.Key, outPath, true);
-                        result.WrittenFiles.Add(outPath);
-                    }
-
-                    continue;
+                    files.Add(new PendingFile { Path = outPath, Bytes = pair.Value });
                 }
-
-                File.WriteAllBytes(outPath, pair.Value);
-                result.WrittenFiles.Add(outPath);
+                else if (!SamePath(outPath, pair.Key) && File.Exists(pair.Key))
+                {
+                    files.Add(new PendingFile { Path = outPath, CopyFrom = pair.Key });
+                }
             }
 
+            WriteFiles(files, result);
             container.HasPendingChanges = false;
             return result;
+        }
+
+        /// <summary>
+        /// The header counts the bytes of the library's own .555 file (offset 32, with or without the 4 bytes
+        /// before the first image) and of all pixel data (offset 28); both follow the new size of that file.
+        /// </summary>
+        private static void UpdateHeaderSizes(byte[] sg3, SgHeader header, long oldLength, long newLength)
+        {
+            var delta = newLength - oldLength;
+            if (delta == 0)
+            {
+                return;
+            }
+
+            if (header.FileSize555 != oldLength && header.FileSize555 != oldLength - SgConstants.PixelDataStart)
+            {
+                return;
+            }
+
+            WriteUInt32(sg3, 32, (uint)(header.FileSize555 + delta));
+            if ((long)header.TotalFileSize == (long)header.FileSize555 + header.FileSizeExternal)
+            {
+                WriteUInt32(sg3, 28, (uint)(header.TotalFileSize + delta));
+            }
+        }
+
+        private sealed class PendingFile
+        {
+            public string Path { get; set; }
+            /// <summary>Content to write, or null when the file is a copy of <see cref="CopyFrom"/>.</summary>
+            public byte[] Bytes { get; set; }
+            public string CopyFrom { get; set; }
+            public string TemporaryPath { get; set; }
+        }
+
+        private const string TemporarySuffix = ".saving";
+
+        /// <summary>
+        /// Writes the files of a save so that a failure does not leave an .sg3 file behind that no longer fits
+        /// its .555 files: nothing is written when a file to replace is read-only, every file is first written
+        /// under a temporary name, and the files take their names only when all of them are complete. A copy of
+        /// a read-only game file is made writable, so the same folder can be saved into again.
+        /// </summary>
+        private static void WriteFiles(List<PendingFile> files, SaveResult result)
+        {
+            foreach (var file in files)
+            {
+                if (File.Exists(file.Path) && (File.GetAttributes(file.Path) & FileAttributes.ReadOnly) != 0)
+                {
+                    throw new IOException(string.Format(
+                        "{0} in the output folder is read-only, so nothing was saved. Remove its read-only attribute or choose another folder.",
+                        Path.GetFileName(file.Path)));
+                }
+            }
+
+            try
+            {
+                foreach (var file in files)
+                {
+                    var temporary = file.Path + TemporarySuffix;
+                    DeleteWritable(temporary);
+                    file.TemporaryPath = temporary;
+                    if (file.Bytes != null)
+                    {
+                        File.WriteAllBytes(temporary, file.Bytes);
+                    }
+                    else
+                    {
+                        File.Copy(file.CopyFrom, temporary, true);
+                        File.SetAttributes(temporary, File.GetAttributes(temporary) & ~FileAttributes.ReadOnly);
+                    }
+                }
+
+                foreach (var file in files)
+                {
+                    File.Move(file.TemporaryPath, file.Path, true);
+                    file.TemporaryPath = null;
+                    result.WrittenFiles.Add(file.Path);
+                }
+            }
+            finally
+            {
+                foreach (var file in files)
+                {
+                    if (file.TemporaryPath == null)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        DeleteWritable(file.TemporaryPath);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        // The save already failed; a leftover temporary file does not belong to the library.
+                    }
+                }
+            }
+        }
+
+        private static void DeleteWritable(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+            File.Delete(path);
+        }
+
+        private static ImageRecord StoredCopy(ImageRecord source)
+        {
+            var copy = CloneRecord(source);
+            copy.Offset = source.StoredOffset;
+            return copy;
         }
 
         /// <summary>True when every internal record with pixels starts where the game's running cursor puts it.</summary>
@@ -490,7 +600,8 @@ namespace PharaohGameTools.Core
                     output.Write(original, (int)oldCursor, (int)oldSpan);
                 }
 
-                if (oldSpan > 0 || record.Offset == oldCursor)
+                // A record with pixels stores the offset the game reads it at; one without any keeps what it stores.
+                if (oldSpan > 0 || output.Length > newOffset)
                 {
                     target.Offset = (uint)newOffset;
                 }
@@ -1254,6 +1365,63 @@ namespace PharaohGameTools.Core
             }
         }
 
+        /// <summary>
+        /// Gives the images of the library's own .555 file the offsets the game reads them at. The game ignores
+        /// their stored offsets and reads them one after another from byte 4 in record order (SpriteLibraryRead),
+        /// so a record whose stored offset is something else (0 in some records of the "Dummy" libraries) still
+        /// has its pixels at that place. The stored offsets are kept when the file is too short to hold the
+        /// images that way.
+        /// </summary>
+        private static void ApplyGameReadOrder(SgContainer container)
+        {
+            var path = Resolve555(container, Internal555Name(container));
+            if (path == null || container.Records.Skip(1).Any(x => x.IsExternal && SameName(Get555Name(container, x), Path.GetFileName(path))))
+            {
+                return;
+            }
+
+            long fileLength;
+            try
+            {
+                fileLength = new FileInfo(path).Length;
+            }
+            catch (IOException)
+            {
+                return;
+            }
+
+            long end = SgConstants.PixelDataStart;
+            foreach (var record in container.Records.Skip(1))
+            {
+                if (!record.IsExternal)
+                {
+                    end += (long)record.Length + record.AlphaLength;
+                }
+            }
+
+            if (end > fileLength || end > uint.MaxValue)
+            {
+                return;
+            }
+
+            long cursor = SgConstants.PixelDataStart;
+            foreach (var record in container.Records.Skip(1))
+            {
+                if (record.IsExternal)
+                {
+                    continue;
+                }
+
+                record.Offset = (uint)cursor;
+                cursor += (long)record.Length + record.AlphaLength;
+            }
+        }
+
+        private static bool SameName(string left, string right)
+        {
+            return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string ChangeExtension(string fileName, string extension)
         {
             return string.IsNullOrEmpty(fileName) ? string.Empty : Path.ChangeExtension(fileName, extension);
@@ -1353,6 +1521,7 @@ namespace PharaohGameTools.Core
             {
                 Index = index,
                 Offset = ReadUInt32(bytes, offset + 0x00),
+                StoredOffset = ReadUInt32(bytes, offset + 0x00),
                 Length = ReadUInt32(bytes, offset + 0x04),
                 UncompressedLength = ReadUInt32(bytes, offset + 0x08),
                 LibraryIndex = ReadUInt32(bytes, offset + 0x0C),
@@ -1438,6 +1607,7 @@ namespace PharaohGameTools.Core
             {
                 Index = source.Index,
                 Offset = source.Offset,
+                StoredOffset = source.StoredOffset,
                 Length = source.Length,
                 UncompressedLength = source.UncompressedLength,
                 LibraryIndex = source.LibraryIndex,

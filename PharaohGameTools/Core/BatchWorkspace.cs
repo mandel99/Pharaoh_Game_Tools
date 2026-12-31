@@ -94,7 +94,8 @@ namespace PharaohGameTools.Core
                     Path = path,
                     FileName = Path.GetFileNameWithoutExtension(path)
                 })
-                .Where(x => x.FileName.Length == 4 && x.FileName.All(char.IsDigit))
+                // The export names a file after its image id with at least four digits; ids from 10000 on have five.
+                .Where(x => x.FileName.Length >= 4 && x.FileName.Length <= 9 && x.FileName.All(c => c >= '0' && c <= '9'))
                 .GroupBy(x => int.Parse(x.FileName))
                 .ToDictionary(g => g.Key, g => g.First().Path);
 
