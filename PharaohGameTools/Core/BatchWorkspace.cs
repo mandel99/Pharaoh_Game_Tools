@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 
@@ -52,10 +51,7 @@ namespace PharaohGameTools.Core
 
                 try
                 {
-                    using (var bitmap = ImagingCodec.DecodeImage(container, image))
-                    {
-                        bitmap.Save(absolutePath, System.Drawing.Imaging.ImageFormat.Png);
-                    }
+                    SgPng.Save(ImagingCodec.DecodeImage(container, image), absolutePath);
                 }
                 catch
                 {
@@ -118,46 +114,38 @@ namespace PharaohGameTools.Core
                 }
 
                 var expected = SgArchive.GetImageSize(container, entry.Record);
-                using (var source = new Bitmap(imagePath))
+                SgPixels source;
+                try
                 {
-                    if (source.Width != expected.Item1 || source.Height != expected.Item2)
-                    {
-                        result.SizeMismatchCount++;
-                        result.Messages.Add(string.Format(
-                            "{0}: {1} has size {2}x{3}, expected {4}x{5}.",
-                            Path.GetFileName(container.SourcePath),
-                            Path.GetFileName(imagePath),
-                            source.Width,
-                            source.Height,
-                            expected.Item1,
-                            expected.Item2));
-                        continue;
-                    }
-
-                    using (var original = ImagingCodec.DecodeImage(container, entry))
-                    {
-                        if (ImagingCodec.LookTheSame(source, original))
-                        {
-                            continue;
-                        }
-                    }
-
-                    if (entry.ReplacementBitmap != null)
-                    {
-                        entry.ReplacementBitmap.Dispose();
-                    }
-
-                    entry.ReplacementBitmap = new Bitmap(source);
-                    entry.IsModified = true;
-                    entry.Container.HasPendingChanges = true;
-                    if (entry.CachedPreview != null)
-                    {
-                        entry.CachedPreview.Dispose();
-                        entry.CachedPreview = null;
-                    }
-
-                    result.ChangedCount++;
+                    source = SgPng.Load(imagePath);
                 }
+                catch (Exception ex)
+                {
+                    result.Messages.Add(string.Format("{0}: {1} could not be read: {2}", Path.GetFileName(container.SourcePath), Path.GetFileName(imagePath), ex.Message));
+                    continue;
+                }
+
+                if (source.Width != expected.Item1 || source.Height != expected.Item2)
+                {
+                    result.SizeMismatchCount++;
+                    result.Messages.Add(string.Format(
+                        "{0}: {1} has size {2}x{3}, expected {4}x{5}.",
+                        Path.GetFileName(container.SourcePath),
+                        Path.GetFileName(imagePath),
+                        source.Width,
+                        source.Height,
+                        expected.Item1,
+                        expected.Item2));
+                    continue;
+                }
+
+                if (ImagingCodec.LookTheSame(source, ImagingCodec.DecodeImage(container, entry)))
+                {
+                    continue;
+                }
+
+                ImagingCodec.SetReplacement(entry, source);
+                result.ChangedCount++;
             }
 
             return result;

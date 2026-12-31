@@ -270,7 +270,7 @@ namespace PharaohGameTools.Core
 
         public static SaveResult SaveContainer(SgContainer container, string outputDirectory)
         {
-            return SaveContainer(container, outputDirectory, x => x.ReplacementBitmap == null ? null : ImagingCodec.ToPixels(x.ReplacementBitmap));
+            return SaveContainer(container, outputDirectory, x => x.ReplacementPixels);
         }
 
         /// <summary>Saves with the replacement pixels <paramref name="replacementPixels"/> gives (null keeps an image).</summary>

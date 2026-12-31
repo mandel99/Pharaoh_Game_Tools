@@ -6,11 +6,10 @@
     <RollForward>Major</RollForward>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <NoWarn>$(NoWarn);CA1416;CS8632</NoWarn>
+    <NoWarn>$(NoWarn);CA1416;CS8632;CS0649</NoWarn>
     <RootNamespace>PharaohGameTools.Core</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\PharaohGameTools\Core\*.cs" Link="Core\%(Filename)%(Extension)" />
-    <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
   </ItemGroup>
 </Project>

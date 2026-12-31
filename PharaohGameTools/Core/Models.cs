@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
 
@@ -280,8 +279,10 @@ namespace PharaohGameTools.Core
         public string NameSource => Resolution?.NameSource ?? string.Empty;
         public string Source555Name => string.IsNullOrEmpty(SourcePath) ? string.Empty : Path.GetFileName(SourcePath);
         public bool IsModified { get; set; }
-        public Bitmap ReplacementBitmap { get; set; }
-        public Bitmap CachedPreview { get; set; }
+        /// <summary>Pixels that replace the image when the container is saved, or null.</summary>
+        public SgPixels ReplacementPixels { get; set; }
+        /// <summary>Decoded original pixels, kept after the first decode.</summary>
+        public SgPixels CachedPixels { get; set; }
 
         public override string ToString()
         {

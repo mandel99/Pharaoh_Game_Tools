@@ -89,6 +89,8 @@ namespace PharaohGameTools.Core
                 T("system skip and runtime ids", SystemSkip),
                 T("classify", ClassifyTest),
                 T("animation", AnimationTest),
+                T("png round trip", PngRoundTrip),
+                T("batch export and import", BatchRoundTrip),
             };
 
             foreach (var test in tests)
@@ -535,6 +537,60 @@ namespace PharaohGameTools.Core
             Eq(SgImageKind.Isometric, new ImageRecord { DrawType = 30, Width = 118, Height = 90, HasIsometricTop = true }.Kind, "iso");
         }
 
+        private static void PngRoundTrip()
+        {
+            foreach (var size in new[] { Tuple.Create(1, 1), Tuple.Create(7, 3), Tuple.Create(64, 33) })
+            {
+                var pixels = new SgPixels(size.Item1, size.Item2);
+                for (var i = 0; i < pixels.Argb.Length; i++)
+                {
+                    var alpha = Rng.Next(4) == 0 ? 0u : (uint)Rng.Next(1, 256);
+                    pixels.Argb[i] = alpha == 0 ? 0 : (alpha << 24) | (uint)Rng.Next(0, 1 << 24);
+                }
+
+                var back = SgPng.Decode(SgPng.Encode(pixels));
+                Eq(pixels.Width, back.Width, "width");
+                Eq(pixels.Height, back.Height, "height");
+                Check(pixels.Argb.SequenceEqual(back.Argb), "pixels " + size);
+            }
+        }
+
+        private static void BatchRoundTrip()
+        {
+            var dir = TempDir();
+            var b = new Sg3Builder();
+            b.Bitmaps.Add("pics.bmp");
+            var colors = new ushort[4 * 3];
+            for (var i = 0; i < colors.Length; i++) colors[i] = (ushort)(RandomColor() | 1);
+            var raw = Pix(colors);
+            b.Records.Add(new Rec { Width = 4, Height = 3, DrawType = 1, Offset = 4, Length = (uint)raw.Length });
+            b.Groups[0] = 1;
+            var sg3 = b.Build();
+            var file555 = new byte[4].Concat(raw).ToArray();
+            Sg3Builder.W32(sg3, 32, (uint)file555.Length);
+            File.WriteAllBytes(Path.Combine(dir, "Pics.sg3"), sg3);
+            File.WriteAllBytes(Path.Combine(dir, "Pics.555"), file555);
+            var c = SgArchive.LoadFromSg3(Path.Combine(dir, "Pics.sg3"), dir);
+            var workspace = Path.Combine(dir, "workspace");
+            BatchWorkspace.ExportContainer(c, workspace);
+            var exported = Directory.GetFiles(workspace, "*.png", SearchOption.AllDirectories);
+            Eq(1, exported.Length, "one png");
+            Eq(0, BatchWorkspace.ApplyImport(c, workspace).ChangedCount, "unchanged png imports nothing");
+
+            var edited = SgPng.Load(exported[0]);
+            edited.Argb[5] = 0xFF00FF00;
+            SgPng.Save(edited, exported[0]);
+            var result = BatchWorkspace.ApplyImport(c, workspace);
+            Eq(1, result.ChangedCount, "edited png imported");
+            Check(c.HasPendingChanges, "pending changes");
+            var outDir = Path.Combine(dir, "out");
+            SgArchive.SaveContainer(c, outDir);
+            var saved = SgArchive.LoadFromSg3(Path.Combine(outDir, "Pics.sg3"), outDir);
+            var pixels = ImagingCodec.DecodeImage(saved, saved.Images[0]);
+            Eq(0xFF00F800u, pixels.Argb[5] & 0xFFF8F8F8u, "edited pixel saved");
+            Eq(ImagingCodec.DecodeImage(c, c.Images[0]).Argb[0], pixels.Argb[0], "other pixels kept");
+        }
+
         private static void AnimationTest()
         {
             var dir = TempDir();
@@ -560,7 +616,7 @@ namespace PharaohGameTools.Core
             Eq(5, plan.Frames[2].Y, "frame y at base offset");
             Check(plan.PingPong, "reverse");
             Eq(80, plan.IntervalMs, "speed 4 = 80 ms");
-            Eq(new System.Drawing.Rectangle(0, 0, 58, 30), plan.Bounds, "bounds");
+            Eq("0,0 58x30", plan.Bounds.ToString(), "bounds");
             Eq(SgAnimationKind.Building, SgAnimation.Find(c, c.Images[0]).Kind, "building from the base");
             Eq(SgAnimationKind.Static, SgAnimation.Find(c, c.Images[4]).Kind, "image after the frames is still");
 

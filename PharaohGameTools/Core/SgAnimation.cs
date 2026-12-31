@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Linq;
 
 namespace PharaohGameTools.Core
@@ -20,6 +19,50 @@ namespace PharaohGameTools.Core
         Sequence,
         /// <summary>A water tile: the ground pass steps it through 6 images of its group (CityGround.c DrawNormalTile).</summary>
         Water
+    }
+
+    /// <summary>Integer rectangle (left, top, width, height).</summary>
+    internal struct SgRect
+    {
+        public SgRect(int x, int y, int width, int height)
+        {
+            X = x;
+            Y = y;
+            Width = width;
+            Height = height;
+        }
+
+        public static readonly SgRect Empty = new SgRect(0, 0, 0, 0);
+
+        public int X { get; }
+        public int Y { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public int Right => X + Width;
+        public int Bottom => Y + Height;
+        public bool IsEmpty => Width <= 0 || Height <= 0;
+
+        public static SgRect Union(SgRect a, SgRect b)
+        {
+            if (a.IsEmpty)
+            {
+                return b;
+            }
+
+            if (b.IsEmpty)
+            {
+                return a;
+            }
+
+            var x = Math.Min(a.X, b.X);
+            var y = Math.Min(a.Y, b.Y);
+            return new SgRect(x, y, Math.Max(a.Right, b.Right) - x, Math.Max(a.Bottom, b.Bottom) - y);
+        }
+
+        public override string ToString()
+        {
+            return string.Format("{0},{1} {2}x{3}", X, Y, Width, Height);
+        }
     }
 
     internal sealed class SgAnimationFrame
@@ -45,7 +88,7 @@ namespace PharaohGameTools.Core
         public int FacingCount { get; set; }
         public int Facing { get; set; } = -1;
         /// <summary>Area covered by the base and every frame, in animation coordinates.</summary>
-        public Rectangle Bounds { get; set; }
+        public SgRect Bounds { get; set; }
 
         public bool IsAnimated => Frames.Count > 1;
 
@@ -345,20 +388,20 @@ namespace PharaohGameTools.Core
             return container.Images.FirstOrDefault(x => x.Record.Index == image);
         }
 
-        private static Rectangle ComputeBounds(SgContainer container, SgAnimationPlan plan)
+        private static SgRect ComputeBounds(SgContainer container, SgAnimationPlan plan)
         {
-            var bounds = Rectangle.Empty;
+            var bounds = SgRect.Empty;
             if (plan.BaseImage.HasValue)
             {
                 var size = SgArchive.GetImageSize(container, container.Records[plan.BaseImage.Value]);
-                bounds = new Rectangle(0, 0, size.Item1, size.Item2);
+                bounds = new SgRect(0, 0, size.Item1, size.Item2);
             }
 
             foreach (var frame in plan.Frames)
             {
                 var size = SgArchive.GetImageSize(container, container.Records[frame.Image]);
-                var rect = new Rectangle(frame.X, frame.Y, size.Item1, size.Item2);
-                bounds = bounds.IsEmpty ? rect : Rectangle.Union(bounds, rect);
+                var rect = new SgRect(frame.X, frame.Y, size.Item1, size.Item2);
+                bounds = bounds.IsEmpty ? rect : SgRect.Union(bounds, rect);
             }
 
             return bounds;

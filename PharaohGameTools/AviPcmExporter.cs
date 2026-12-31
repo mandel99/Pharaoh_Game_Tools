@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using BinkInspector;
@@ -393,90 +391,7 @@ namespace PharaohGameTools
 
         private static byte[] EncodeJpegFrame(byte[] yuv, int width, int height)
         {
-            using (var bitmap = CreateBitmapFromYuv(yuv, width, height))
-            using (var stream = new MemoryStream())
-            {
-                ImageCodecInfo jpegCodec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
-                if (jpegCodec == null)
-                {
-                    bitmap.Save(stream, ImageFormat.Jpeg);
-                }
-                else
-                {
-                    try
-                    {
-                        using (var parameters = new EncoderParameters(1))
-                        {
-                            parameters.Param[0] = new EncoderParameter(Encoder.Quality, (long)JpegQuality);
-                            bitmap.Save(stream, jpegCodec, parameters);
-                        }
-                    }
-                    catch (ArgumentException)
-                    {
-                        stream.SetLength(0);
-                        bitmap.Save(stream, ImageFormat.Jpeg);
-                    }
-                }
-
-                return stream.ToArray();
-            }
-        }
-
-        private static Bitmap CreateBitmapFromYuv(byte[] yuv, int width, int height)
-        {
-            int chromaWidth = (width + 1) >> 1;
-            int yPlaneSize = width * height;
-            int uvPlaneSize = chromaWidth * ((height + 1) >> 1);
-            int uOffset = yPlaneSize;
-            int vOffset = yPlaneSize + uvPlaneSize;
-
-            var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
-            Rectangle bounds = new Rectangle(0, 0, width, height);
-            BitmapData data = bitmap.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
-
-            try
-            {
-                int stride = data.Stride;
-                byte[] pixels = new byte[stride * height];
-                for (int y = 0; y < height; y++)
-                {
-                    int yRow = y * width;
-                    int uvRow = (y >> 1) * chromaWidth;
-                    int pixelRow = y * stride;
-                    for (int x = 0; x < width; x++)
-                    {
-                        int ySample = yuv[yRow + x];
-                        int uvIndex = uvRow + (x >> 1);
-                        int uSample = yuv[uOffset + uvIndex];
-                        int vSample = yuv[vOffset + uvIndex];
-
-                        int c = ySample - 16;
-                        int d = uSample - 128;
-                        int e = vSample - 128;
-                        if (c < 0)
-                        {
-                            c = 0;
-                        }
-
-                        int red = ClampToByte((298 * c + 409 * e + 128) >> 8);
-                        int green = ClampToByte((298 * c - 100 * d - 208 * e + 128) >> 8);
-                        int blue = ClampToByte((298 * c + 516 * d + 128) >> 8);
-
-                        int pixelOffset = pixelRow + (x * 3);
-                        pixels[pixelOffset] = (byte)blue;
-                        pixels[pixelOffset + 1] = (byte)green;
-                        pixels[pixelOffset + 2] = (byte)red;
-                    }
-                }
-
-                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
-            }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
+            return JpegEncoder.EncodeYuv420(yuv, width, height, JpegQuality);
         }
 
         private static byte[] ConvertFloatSamplesToPcm16(float[] samples)
@@ -501,21 +416,6 @@ namespace PharaohGameTools
             }
 
             return pcm;
-        }
-
-        private static int ClampToByte(int value)
-        {
-            if (value < 0)
-            {
-                return 0;
-            }
-
-            if (value > 255)
-            {
-                return 255;
-            }
-
-            return value;
         }
 
         private sealed class AviIndexEntry
