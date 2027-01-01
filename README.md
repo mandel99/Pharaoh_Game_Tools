@@ -45,9 +45,9 @@ The Senet House from `Pharaoh_General.sg3`. The preview plays the building's ani
 
 ### PAK Tool
 
-The missions stored in `mission1.pak`. The panel on the right shows the map and the objectives of the selected mission. A mission file holds no picture of its map, so the minimap is drawn from the terrain and the buildings of the mission, in the colours of the game's own minimap.
+The missions stored in `mission1.pak`, with The Cedars of Lebanon selected. The panel on the right shows the map, the objectives and the monuments of the selected mission. A mission file holds no picture of its map, so the minimap is drawn from the terrain and the buildings of the mission, in the colours of the game's own minimap.
 
-![PAK Tool listing the 53 missions of mission1.pak, with the minimap and the objectives of the selected mission](docs/screenshots/pak-tool.png)
+![PAK Tool listing the missions of mission1.pak, with the minimap, the objectives and the monuments of The Cedars of Lebanon in the panel on the right](docs/screenshots/pak-tool.png)
 
 ### Bik Player
 
