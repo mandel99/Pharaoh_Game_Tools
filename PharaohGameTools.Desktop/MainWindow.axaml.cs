@@ -24,12 +24,20 @@ public partial class MainWindow : Window
         ApplyWindowLayout();
         SgToolViewHost.ApplyLayout(_layoutSettings.SgTool);
         PakToolViewHost.ApplyLayout(_layoutSettings.PakTool);
+        EmpToolViewHost.ApplyLayout(_layoutSettings.EmpTool);
         SgToolViewHost.HideSystemItemsChanged += (_, hide) => MenuHideSystemItemsItem.IsChecked = hide;
 
         PositionChanged += (_, _) => TrackNormalBounds();
         SizeChanged += (_, _) => TrackNormalBounds();
         UpdateMenuForActiveTab();
     }
+
+    // The tabs in the order of MainWindow.axaml.
+    private const int SgTab = 0;
+    private const int TextTab = 1;
+    private const int PakTab = 2;
+    private const int EmpTab = 3;
+    private const int BikTab = 4;
 
     private int SelectedTab => ToolTabs.SelectedIndex;
 
@@ -123,6 +131,7 @@ public partial class MainWindow : Window
         settings.IsMaximized = WindowState == WindowState.Maximized;
         _layoutSettings.SgTool = SgToolViewHost.CaptureLayout();
         _layoutSettings.PakTool = PakToolViewHost.CaptureLayout();
+        _layoutSettings.EmpTool = EmpToolViewHost.CaptureLayout();
         LayoutSettingsStore.Save(_layoutSettings);
         base.OnClosed(e);
     }
@@ -170,6 +179,11 @@ public partial class MainWindow : Window
             lines.AppendLine("- PAK Tool");
         }
 
+        if (EmpToolViewHost.HasUnsavedChanges())
+        {
+            lines.AppendLine("- EMP Tool");
+        }
+
         return lines.ToString().TrimEnd();
     }
 
@@ -177,16 +191,19 @@ public partial class MainWindow : Window
     {
         switch (SelectedTab)
         {
-            case 0:
+            case SgTab:
                 await SgToolViewHost.PromptOpenAsync();
                 break;
-            case 1:
+            case TextTab:
                 await TextToolViewHost.PromptOpenAsync();
                 break;
-            case 2:
+            case PakTab:
                 await PakToolViewHost.PromptOpenAsync();
                 break;
-            case 3:
+            case EmpTab:
+                await EmpToolViewHost.PromptOpenAsync();
+                break;
+            case BikTab:
                 await BikPlayerViewHost.PromptOpenAsync();
                 break;
         }
@@ -196,16 +213,19 @@ public partial class MainWindow : Window
     {
         switch (SelectedTab)
         {
-            case 0:
+            case SgTab:
                 await SgToolViewHost.PromptSaveAsync();
                 break;
-            case 1:
+            case TextTab:
                 await TextToolViewHost.PromptSaveUsingSourceFormatAsync();
                 break;
-            case 2:
+            case PakTab:
                 await PakToolViewHost.PromptSaveAsync();
                 break;
-            case 3:
+            case EmpTab:
+                await EmpToolViewHost.PromptSaveAsync();
+                break;
+            case BikTab:
                 await Dialogs.ShowMessageAsync(this, "Save File", "Bik Player does not save source BIK files. Use Export AVI or Export MP4 inside the tab.");
                 break;
         }
@@ -213,7 +233,7 @@ public partial class MainWindow : Window
 
     private async void SaveAllMenuItem_Click(object? sender, RoutedEventArgs e)
     {
-        if (SelectedTab == 0)
+        if (SelectedTab == SgTab)
         {
             await SgToolViewHost.PromptSaveAllAsync();
             return;
@@ -226,10 +246,10 @@ public partial class MainWindow : Window
     {
         switch (SelectedTab)
         {
-            case 0:
+            case SgTab:
                 await SgToolViewHost.PromptBatchExportAsync();
                 break;
-            case 2:
+            case PakTab:
                 await PakToolViewHost.PromptBatchExportAsync();
                 break;
             default:
@@ -242,10 +262,10 @@ public partial class MainWindow : Window
     {
         switch (SelectedTab)
         {
-            case 0:
+            case SgTab:
                 await SgToolViewHost.PromptBatchImportAsync();
                 break;
-            case 2:
+            case PakTab:
                 await PakToolViewHost.PromptBatchImportAsync();
                 break;
             default:
@@ -256,7 +276,7 @@ public partial class MainWindow : Window
 
     private void HideSystemItemsMenuItem_Click(object? sender, RoutedEventArgs e)
     {
-        if (SelectedTab == 0)
+        if (SelectedTab == SgTab)
         {
             SgToolViewHost.SetHideSystemItems(MenuHideSystemItemsItem.IsChecked);
         }
@@ -275,6 +295,11 @@ public partial class MainWindow : Window
     private async void PakToolHelpMenuItem_Click(object? sender, RoutedEventArgs e)
     {
         await Dialogs.ShowMessageAsync(this, "PAK Tool Help", HelpTexts.PakTool);
+    }
+
+    private async void EmpToolHelpMenuItem_Click(object? sender, RoutedEventArgs e)
+    {
+        await Dialogs.ShowMessageAsync(this, "EMP Tool Help", HelpTexts.EmpTool);
     }
 
     private async void BikToolHelpMenuItem_Click(object? sender, RoutedEventArgs e)
@@ -302,8 +327,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool isSgTool = SelectedTab == 0;
-        bool isPakTool = SelectedTab == 2;
+        bool isSgTool = SelectedTab == SgTab;
+        bool isPakTool = SelectedTab == PakTab;
         MenuSaveAllItem.IsEnabled = isSgTool;
         MenuBatchExportItem.IsEnabled = isSgTool || isPakTool;
         MenuBatchImportItem.IsEnabled = isSgTool || isPakTool;

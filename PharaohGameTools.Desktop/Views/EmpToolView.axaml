@@ -1,0 +1,99 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:infra="using:PharaohGameTools.Desktop.Infrastructure"
+    xmlns:views="using:PharaohGameTools.Desktop.Views"
+    x:Class="PharaohGameTools.Desktop.Views.EmpToolView">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <StackPanel Spacing="2">
+            <TextBlock Classes="title" Text="EMP Tool" />
+            <TextBlock Classes="subtitle" Text="Open the Kingdom Map file of Pharaoh (Pharaoh2.emp), edit its cities, regions, routes and map slots, and save it." />
+        </StackPanel>
+
+        <Border Grid.Row="1" Classes="card" Margin="{StaticResource SectionMargin}">
+            <StackPanel Spacing="8">
+                <WrapPanel ItemSpacing="6" LineSpacing="6">
+                    <Button x:Name="OpenButton" Content="Open EMP..." Click="OpenButton_Click" />
+                    <Button x:Name="SaveButton" Content="Save EMP..." IsEnabled="False" Click="SaveButton_Click" />
+                    <Button x:Name="RevertButton" Content="Revert Selected" IsEnabled="False" Click="RevertButton_Click" />
+                    <Button x:Name="RevertAllButton" Content="Revert All" IsEnabled="False" Click="RevertAllButton_Click" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
+                        <TextBlock VerticalAlignment="Center" Text="Show" />
+                        <ComboBox x:Name="ViewComboBox" MinWidth="118" SelectedIndex="0" SelectionChanged="ViewComboBox_SelectionChanged">
+                            <ComboBoxItem Content="Objects" />
+                            <ComboBoxItem Content="Routes" />
+                            <ComboBoxItem Content="Map slots" />
+                        </ComboBox>
+                        <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" Text="Routes of slot" />
+                        <ComboBox x:Name="RouteSlotComboBox" MinWidth="72" SelectionChanged="RouteSlotComboBox_SelectionChanged" />
+                        <CheckBox x:Name="ShowAllCheckBox" Margin="8,0,0,0" Content="All 200 records" IsCheckedChanged="ShowAllCheckBox_IsCheckedChanged" />
+                    </StackPanel>
+                </WrapPanel>
+                <infra:StatusBanner x:Name="StatusBanner" />
+                <TextBlock x:Name="FileInfoTextBlock" Text="Open an empire file." TextWrapping="Wrap" Opacity="0.9" />
+            </StackPanel>
+        </Border>
+
+        <Grid x:Name="PanelsGrid" Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.6*" MinWidth="260" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.25*" MinWidth="180" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.25*" MinWidth="260" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Classes="panel">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Classes="listheader" ColumnDefinitions="0.7*,1*,1.8*,1.75*,0.9*,0.9*,1.2*">
+                        <TextBlock x:Name="Header0" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="0" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header1" Grid.Column="1" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="1" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header2" Grid.Column="2" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="2" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header3" Grid.Column="3" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="3" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header4" Grid.Column="4" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="4" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header5" Grid.Column="5" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="5" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="Header6" Grid.Column="6" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Tag="6" Tapped="SortHeader_Tapped" />
+                    </Grid>
+                    <ListBox x:Name="RecordsListBox" Grid.Row="1" Classes="data" SelectionMode="Single" SelectionChanged="RecordsListBox_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="views:EmpRow">
+                                <Grid ColumnDefinitions="0.7*,1*,1.8*,1.75*,0.9*,0.9*,1.2*" Margin="0,6">
+                                    <TextBlock Text="{Binding Cell0}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Cell1}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Cell2}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding Cell3}" />
+                                    <TextBlock Grid.Column="4" Text="{Binding Cell4}" />
+                                    <TextBlock Grid.Column="5" Text="{Binding Cell5}" />
+                                    <TextBlock Grid.Column="6" Text="{Binding Cell6}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="1" ResizeDirection="Columns" DragCompleted="Splitter_DragCompleted" />
+
+            <Border Grid.Column="2" Classes="panel" Padding="{StaticResource CardPadding}">
+                <Grid RowDefinitions="*,Auto">
+                    <Border CornerRadius="{StaticResource CardCornerRadius}" ClipToBounds="True">
+                        <views:EmpireMapControl x:Name="MapControl" />
+                    </Border>
+                    <TextBlock x:Name="MapCaptionTextBlock" Grid.Row="1" Margin="0,6,0,0" Opacity="0.75" TextWrapping="Wrap" Text="Kingdom Map" />
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="3" ResizeDirection="Columns" DragCompleted="Splitter_DragCompleted" />
+
+            <Border Grid.Column="4" Classes="panel" Padding="{StaticResource CardPadding}">
+                <Grid RowDefinitions="Auto,Auto,*">
+                    <TextBlock x:Name="EditorTitleTextBlock" Text="Record" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock x:Name="EditorNoteTextBlock" Grid.Row="1" Margin="0,2,0,6" Opacity="0.75" TextWrapping="Wrap" Text="Select a record to edit it." />
+                    <ScrollViewer x:Name="EditorScrollViewer" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="EditorHost" Margin="0,0,12,0" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

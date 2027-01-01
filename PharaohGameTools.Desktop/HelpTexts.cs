@@ -80,6 +80,43 @@ internal static class HelpTexts
         - The application warns before closing when the loaded PAK has unsaved changes.
         """;
 
+    public const string EmpTool = """
+        EMP Tool
+
+        Purpose
+        Open the Kingdom Map file of Pharaoh (Pharaoh2.emp), inspect and edit its cities, regions, routes and map slots, and save it. The mission editor loads the Kingdom Map from this file when the map is reset.
+
+        Main workflow
+        1. Open an EMP file from File > Open File... or the Open EMP button.
+        2. Choose what the list shows: the objects, the routes of one slot, or the map slots.
+        3. Select a record in the list, or click a city on the map.
+        4. Change its fields in the panel on the right. Every change shows on the map and in the list at once.
+        5. Use Save EMP or Save File... to write the file.
+
+        Objects
+        - The file holds 200 object records: cities, region names, simple graphics and invasion points.
+        - A city has a name from the game's list, a type, the side its name is written on, a route number and the cost of its route.
+        - Sells and Buys list the resources the city trades: at most 14 to sell and 8 to buy.
+        - Demand is none, low, medium or high for each resource. The resources the game added last have no place in the record and always get medium demand.
+        - The game's map draws the objects in the order of the table and stops at the first record that is not in use. The list shows the records in front of it; All 200 records also lists the empty ones and the ones that hold leftover bytes.
+        - The game's map skips an object whose kind is none of the four.
+
+        Routes
+        - Each of the 40 slots has 50 route records with a kind (land or sea), a step and up to 50 points.
+        - The game keeps a record only when it looks like a stored route; it empties every other record when it loads the routes. The list shows which records it keeps.
+        - Make Empty Route writes the empty route the game itself puts in such a record; it can then be given points.
+
+        Map
+        - The map shows the cities, the region names and the routes of the chosen slot.
+        - The game's picture of the Kingdom Map is drawn under them when Data\Empire.sg3 is found near the file. A file from another place is drawn on a plain map.
+
+        Saving behavior
+        - Only the bytes of edited fields change; a file that was not edited is saved byte for byte.
+        - The game installs Pharaoh2.emp read-only. The tool asks before it replaces a read-only file and leaves it read-only.
+        - Revert Selected and Revert All take back changes that were not saved.
+        - The application warns before closing when the file has unsaved changes.
+        """;
+
     public const string BikPlayer = """
         Bik Player
 

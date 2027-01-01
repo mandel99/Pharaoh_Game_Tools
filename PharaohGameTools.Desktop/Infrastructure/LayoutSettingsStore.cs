@@ -8,6 +8,7 @@ internal sealed class LayoutSettings
     public MainWindowLayoutSettings MainWindow { get; set; } = new();
     public SgToolLayoutSettings SgTool { get; set; } = new();
     public PakToolLayoutSettings PakTool { get; set; } = new();
+    public EmpToolLayoutSettings EmpTool { get; set; } = new();
 }
 
 internal sealed class MainWindowLayoutSettings
@@ -41,6 +42,14 @@ internal sealed class PakToolLayoutSettings
     public bool HasSavedLayout { get; set; }
     public double ListPaneRatio { get; set; }
     public double MissionPaneRatio { get; set; }
+}
+
+internal sealed class EmpToolLayoutSettings
+{
+    public bool HasSavedLayout { get; set; }
+    public double ListPaneRatio { get; set; }
+    public double MapPaneRatio { get; set; }
+    public double EditorPaneRatio { get; set; }
 }
 
 internal static class LayoutSettingsStore

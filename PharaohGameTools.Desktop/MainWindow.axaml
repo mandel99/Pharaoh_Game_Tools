@@ -29,6 +29,7 @@
                 <MenuItem Header="Sg3/555 Tool Help" Click="SgToolHelpMenuItem_Click" />
                 <MenuItem Header="Text Tool Help" Click="TextToolHelpMenuItem_Click" />
                 <MenuItem Header="PAK Tool Help" Click="PakToolHelpMenuItem_Click" />
+                <MenuItem Header="EMP Tool Help" Click="EmpToolHelpMenuItem_Click" />
                 <MenuItem Header="Bik Player Help" Click="BikToolHelpMenuItem_Click" />
             </MenuItem>
         </Menu>
@@ -47,6 +48,11 @@
             <TabItem Header="PAK Tool">
                 <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
                     <views:PakToolView x:Name="PakToolViewHost" />
+                </Border>
+            </TabItem>
+            <TabItem Header="EMP Tool">
+                <Border Background="{StaticResource ContentSurfaceBrush}" CornerRadius="{StaticResource CardCornerRadius}" Padding="10">
+                    <views:EmpToolView x:Name="EmpToolViewHost" />
                 </Border>
             </TabItem>
             <TabItem Header="Bik Player">

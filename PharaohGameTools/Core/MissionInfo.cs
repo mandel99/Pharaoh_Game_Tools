@@ -237,11 +237,20 @@ namespace PharaohGameTools.Core
                 if (amount > 0)
                 {
                     var shown = Array.IndexOf(ResourcesCountedSingly, resource) >= 0 ? amount : (long)amount * 100;
-                    lines.Add(string.Format("{0}: {1}", NameOf(ResourceNames, resource) ?? string.Format("Resource {0}", resource), shown));
+                    lines.Add(string.Format("{0}: {1}", GetResourceName(resource), shown));
                 }
             }
 
             return lines;
+        }
+
+        /// <summary>The number of resource ids of the game, the unused id 0 included.</summary>
+        public const int ResourceCount = 36;
+
+        /// <summary>The game's name of a resource, or "Resource N" for an id the game has no name for.</summary>
+        public static string GetResourceName(int resource)
+        {
+            return NameOf(ResourceNames, resource) ?? string.Format("Resource {0}", resource);
         }
 
         /// <summary>A year of the game's calendar: negative years are BC.</summary>

@@ -14,6 +14,11 @@ Tools for the data files of Pharaoh. The app is built with [Avalonia](https://av
   - batch export and import of PNG files
 - `PAK Tool` for opening, browsing, exporting and importing mission files
 - a mission panel in the PAK Tool with the minimap, objectives, monuments and burial provisions of the selected mission
+- `EMP Tool` for the Kingdom Map file `Pharaoh2.emp`:
+  - lists and edits the cities and region names: name, position, city type, route number and cost, the resources a city sells and buys, and the demand for each
+  - lists and edits the routes of each of the 40 slots and the slot headers
+  - shows the objects and routes on the game's own Kingdom Map picture when `Data\Empire.sg3` is near the file
+  - changes only the bytes of the edited fields, so a file that was not edited is saved byte for byte
 - `Text Tool` for viewing and editing TXT / ENG text resources in a chosen encoding
 - `BIK Player` for Bink videos: folder thumbnails, timeline seeking, checkpoint-based seeking and audio
 - AVI / MP4 export from BIK files
@@ -49,6 +54,12 @@ The missions stored in `mission1.pak`, with The Cedars of Lebanon selected. The 
 
 ![PAK Tool listing the missions of mission1.pak, with the minimap, the objectives and the monuments of The Cedars of Lebanon in the panel on the right](docs/screenshots/pak-tool.png)
 
+### EMP Tool
+
+`Pharaoh2.emp` with Byblos selected. The mission editor loads the Kingdom Map from this file when the map is reset. The list holds the objects of the map, the middle shows them on the game's own picture from `Data\Empire.sg3`, and the panel on the right edits the selected city. A file opened away from the game folder is drawn on a plain map.
+
+![EMP Tool listing the cities of Pharaoh2.emp, with Byblos marked on the Kingdom Map and its name, position, type, route and trade in the panel on the right](docs/screenshots/emp-tool.png)
+
 ### Bik Player
 
 A video opened from a folder of BIK files. The other videos in the folder are shown as previews below it.
@@ -59,7 +70,7 @@ A video opened from a folder of BIK files. The other videos in the folder are sh
 
 - `PharaohGameTools.Desktop`: the Avalonia application
 - `PharaohGameTools`: shared code for archives, decoders and exporters. It uses no OS-specific APIs.
-- `tests/PharaohGameTools.Core.Tests`: checks for the SG3/555 reader, pixel codec, saving, grouping and animation detection
+- `tests/PharaohGameTools.Core.Tests`: checks for the SG3/555 reader, pixel codec, saving, grouping and animation detection, the mission preview and the empire file
 
 ## Build and run
 
@@ -123,4 +134,4 @@ File dialogs use the desktop portal (xdg-desktop-portal) or GTK 3. Most desktops
 
 ## Credits
 
-The SG3 layout, the draw rules and the image group names follow the [LostTomb](https://github.com/mandel99/LostTomb) project.
+The SG3 layout, the draw rules and the image group names follow the [LostTomb](https://github.com/mandel99/LostTomb) project. So do the reading of mission files and the layout of the empire file.

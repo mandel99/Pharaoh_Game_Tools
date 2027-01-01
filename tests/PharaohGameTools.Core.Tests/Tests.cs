@@ -97,6 +97,9 @@ namespace PharaohGameTools.Core
                 T("pk explode", PkExplodeTest),
                 T("mission objectives and minimap", MissionPreviewTest),
                 T("mission preview of damaged data and maps", MissionPreviewEdges),
+                T("empire file objects", EmpireObjectsTest),
+                T("empire file routes", EmpireRoutesTest),
+                T("empire file saving", EmpireSaveTest),
             };
 
             foreach (var test in tests)
@@ -1237,6 +1240,391 @@ namespace PharaohGameTools.Core
             wide.Add(75, 1592, 1, Stored.Plain, wideScenario);
             var noMap = MissionPreview.Load(wide.Build());
             Check(noMap.Info != null && noMap.Minimap == null && noMap.Problem != null, "no map for a size outside the grid");
+        }
+
+        private const int EmpireCity = 3;
+        private const int EmpireCityOffset = EmpireFile.ObjectsOffset + (EmpireCity * EmpireFile.ObjectSize);
+        private const int EmpireRegion = 5;
+
+        /// <summary>
+        /// An empire file with two slots of routes. Everything outside the records of the test is noise, as in the
+        /// game's own file, so a write to a wrong place shows.
+        /// </summary>
+        private static byte[] TestEmpire()
+        {
+            var data = new byte[EmpireFile.RoutesOffset + (2 * EmpireFile.RouteBlockSize) + 100];
+            new Random(77).NextBytes(data);
+            Array.Clear(data, 0, EmpireFile.MinimumLength);
+            for (var slot = 0; slot < EmpireFile.SlotCount; slot++)
+            {
+                Sg3Builder.W16(data, slot * EmpireFile.SlotSize, (ushort)(slot * 10));
+                Sg3Builder.W16(data, (slot * EmpireFile.SlotSize) + 2, unchecked((ushort)(short)(slot - 10)));
+                Sg3Builder.W16(data, (slot * EmpireFile.SlotSize) + 4, 1);
+            }
+
+            var city = EmpireCityOffset;
+            data[city] = 1;
+            data[city + 1] = 2;
+            Sg3Builder.W16(data, city + 4, 700);
+            Sg3Builder.W16(data, city + 6, unchecked((ushort)(short)-20));
+            Sg3Builder.W16(data, city + 8, 40);
+            Sg3Builder.W16(data, city + 10, 30);
+            Sg3Builder.W16(data, city + 12, 52370);
+            data[city + 19] = 2;
+            Sg3Builder.W16(data, city + 20, 710);
+            Sg3Builder.W16(data, city + 22, 5);
+            data[city + 24] = 5;
+            data[city + 25] = 7;
+            data[city + 26] = 4;
+            data[city + 27] = 1;
+            Sg3Builder.W16(data, city + 28, 500);
+            data[city + 30] = 11;
+            data[city + 31] = 20;
+            data[city + 52] = 2;
+            data[city + 53] = 14;
+            Sg3Builder.W32(data, city + 64, 1u << 2);
+            Sg3Builder.W32(data, city + 68, (1u << 2) | (1u << 14));
+            Sg3Builder.W32(data, city + 72, 1u << 20);
+
+            var region = EmpireFile.ObjectsOffset + (EmpireRegion * EmpireFile.ObjectSize);
+            data[region] = 2;
+            data[region + 1] = 2;
+            data[region + 25] = 9;
+
+            // slot 0: route 1 is a sea route of three points, the other records stay noise
+            var route = EmpireFile.RoutesOffset + EmpireFile.RouteSize;
+            Array.Clear(data, route, EmpireFile.RouteSize);
+            data[route] = 5;
+            var points = new[] { 10, 20, 40, 20, 40, -60 };
+            for (var i = 0; i < 3; i++)
+            {
+                Sg3Builder.W16(data, route + 8 + (i * 6), unchecked((ushort)(short)points[i * 2]));
+                Sg3Builder.W16(data, route + 10 + (i * 6), unchecked((ushort)(short)points[(i * 2) + 1]));
+            }
+
+            Sg3Builder.W32(data, route + 316, 0xFFFFFFFF);
+            data[route + 320] = 2;
+            data[route + 321] = 3;
+            data[route + 322] = 1;
+
+            // slot 1: route 0 is all zero
+            Array.Clear(data, EmpireFile.RoutesOffset + EmpireFile.RouteBlockSize, EmpireFile.RouteSize);
+            return data;
+        }
+
+        private static List<int> ChangedOffsets(byte[] before, byte[] after)
+        {
+            var changed = new List<int>();
+            for (var i = 0; i < before.Length; i++)
+            {
+                if (before[i] != after[i])
+                {
+                    changed.Add(i);
+                }
+            }
+
+            return changed;
+        }
+
+        private static bool Throws<TException>(Action action) where TException : Exception
+        {
+            try
+            {
+                action();
+            }
+            catch (TException)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void EmpireObjectsTest()
+        {
+            var data = TestEmpire();
+            var file = EmpireFile.Parse(data);
+            Check(!file.IsModified, "a file just read is not modified");
+            Check(file.ToArray().SequenceEqual(data), "a file that was not edited keeps every byte");
+            Eq(data.Length, file.Length, "length");
+            Eq(40, file.Slots.Count, "slot headers");
+            Eq(200, file.Objects.Count, "objects");
+            Eq(30, file.Slots[3].X, "slot x");
+            Eq(-7, file.Slots[3].Y, "slot y");
+            Eq(1, file.Slots[3].Flag, "slot flag");
+
+            var city = file.Objects[EmpireCity];
+            Eq(1508, city.Offset, "object 3 starts at 1280 + 3 * 76");
+            Eq((int)EmpireObjectKind.City, city.Kind, "kind");
+            Eq(2, city.InUse, "in use");
+            Eq(700, city.X, "x");
+            Eq(-20, city.Y, "y");
+            Eq(40, city.ImageWidth, "image width");
+            Eq(30, city.ImageHeight, "image height");
+            Eq(52370, city.ImageId, "image id");
+            Eq(2, city.LabelSide, "label side");
+            Eq(710, city.SecondX, "second x");
+            Eq(5, city.SecondY, "second y");
+            Eq(5, city.CityType, "city type");
+            Eq(7, city.NameId, "name id");
+            Eq("Byblos", city.DisplayName, "city name");
+            Eq(4, city.RouteId, "route id");
+            Eq(1, city.IsOpen, "open");
+            Eq(500, city.Cost, "cost");
+            Check(city.GetSells().SequenceEqual(new[] { 11, 20 }), "sells");
+            Check(city.GetBuys().SequenceEqual(new[] { 2, 14 }), "buys");
+            Check(city.Sells(20) && !city.Sells(2) && city.Buys(2) && !city.Buys(20), "sells and buys of one resource");
+            Eq(EmpireObject.DemandHigh, city.GetDemand(2), "a resource in two sets has the higher demand");
+            Eq(EmpireObject.DemandMedium, city.GetDemand(14), "medium demand");
+            Eq(EmpireObject.DemandLow, city.GetDemand(20), "low demand");
+            Eq(EmpireObject.DemandNone, city.GetDemand(11), "no demand");
+            Eq(EmpireObject.DemandMedium, city.GetDemand(33), "a resource past the sets has medium demand");
+            Check(!EmpireObject.HasDemandLevel(32) && EmpireObject.HasDemandLevel(31), "the sets hold the resources 0 to 31");
+            Eq("Nubia", file.Objects[EmpireRegion].DisplayName, "region name");
+            Eq("Graphic", file.Objects[0].DisplayName, "an empty record is a graphic by its kind");
+            Check(file.Objects[0].IsEmpty && !city.IsEmpty, "empty record");
+
+            // the game's map stops at the first record that is not in use
+            Eq(0, file.FirstUnusedObject, "the first record is unused");
+            for (var i = 0; i < EmpireCity; i++)
+            {
+                file.Objects[i].InUse = 2;
+            }
+
+            Eq(EmpireCity + 1, file.FirstUnusedObject, "the first unused record lies behind the city");
+            foreach (var item in file.Objects)
+            {
+                item.InUse = 1;
+            }
+
+            Eq(200, file.FirstUnusedObject, "no unused record");
+            file.RevertAll();
+            Eq("City 200", EmpireNames.City(200), "a name id outside the list");
+            Eq("Cleoantonopolis", EmpireNames.City(65), "the last city name");
+            Eq("Canaan", EmpireNames.Region(16), "the last region name");
+            Eq("Foreign city", EmpireNames.CityType(6), "city type name");
+            Check(EmpireNames.IsTradeCity(1) && EmpireNames.IsTradeCity(3) && EmpireNames.IsTradeCity(5) && !EmpireNames.IsTradeCity(6), "trade city types");
+            Eq("Beer", MissionInfo.GetResourceName(15), "resource name");
+            Eq("Resource 27", MissionInfo.GetResourceName(27), "a resource without a name");
+
+            // every edit lands in its own bytes and nowhere else
+            var at = EmpireCityOffset;
+            city.X = -300;
+            Check(ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { at + 4, at + 5 }), "x is the two bytes at +4");
+            Check(file.IsModified && city.IsModified && !file.Objects[EmpireRegion].IsModified, "modified after an edit");
+            city.Revert();
+            Check(!file.IsModified && city.X == 700, "revert of an object");
+
+            city.Y = 321;
+            city.Cost = 1200;
+            city.NameId = 50;
+            city.CityType = 1;
+            city.LabelSide = 0;
+            city.RouteId = 19;
+            city.IsOpen = 0;
+            Check(
+                ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { at + 6, at + 7, at + 19, at + 24, at + 25, at + 26, at + 27, at + 28, at + 29 }),
+                "y, label side, type, name, route, open and cost each change their own bytes");
+            Eq("Tyre", city.DisplayName, "the name follows the name id");
+            var reread = EmpireFile.Parse(file.ToArray()).Objects[EmpireCity];
+            Check(reread.Y == 321 && reread.Cost == 1200 && reread.NameId == 50 && reread.CityType == 1 && reread.LabelSide == 0 && reread.RouteId == 19 && reread.IsOpen == 0, "edits read back");
+            file.RevertAll();
+            Check(!file.IsModified && file.ToArray().SequenceEqual(data), "revert of the whole file");
+
+            // demand: one resource is in one set at most after it was set
+            city.SetDemand(14, EmpireObject.DemandHigh);
+            Check(ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { at + 65, at + 69 }), "raising a demand moves one bit from the medium set to the high set");
+            Eq(EmpireObject.DemandHigh, city.GetDemand(14), "raised demand");
+            Eq(EmpireObject.DemandHigh, city.GetDemand(2), "the other resources keep their demand");
+            city.SetDemand(2, EmpireObject.DemandNone);
+            Eq(EmpireObject.DemandNone, city.GetDemand(2), "a demand taken away leaves every set");
+            city.SetDemand(20, EmpireObject.DemandMedium);
+            Eq(EmpireObject.DemandMedium, city.GetDemand(20), "low to medium");
+            Eq(EmpireObject.DemandHigh, city.GetDemand(14), "still high");
+            Check(Throws<ArgumentOutOfRangeException>(() => city.SetDemand(32, 1)), "no demand set for resource 32");
+            Check(Throws<ArgumentOutOfRangeException>(() => city.SetDemand(3, 4)), "no demand level 4");
+            file.RevertAll();
+
+            // sells and buys stay sorted lists without gaps
+            Check(city.SetSells(5, true), "a third resource to sell");
+            Check(ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { at + 30, at + 31, at + 32 }), "the list to sell is rewritten in order");
+            Check(city.GetSells().SequenceEqual(new[] { 5, 11, 20 }), "sells in rising order");
+            Check(city.SetSells(11, false) && city.GetSells().SequenceEqual(new[] { 5, 20 }), "a resource taken out");
+            Check(city.SetSells(5, true) && city.GetSells().SequenceEqual(new[] { 5, 20 }), "a resource is not listed twice");
+            for (var resource = 21; resource <= 32; resource++)
+            {
+                Check(city.SetSells(resource, true), "sells up to 14 resources " + resource);
+            }
+
+            Eq(14, city.GetSells().Length, "14 resources to sell");
+            var full = file.ToArray();
+            Check(!city.SetSells(33, true), "no place for a 15th resource to sell");
+            Check(file.ToArray().SequenceEqual(full), "a refused resource changes nothing");
+            for (var resource = 3; resource <= 8; resource++)
+            {
+                Check(city.SetBuys(resource, true), "buys up to 8 resources " + resource);
+            }
+
+            Check(!city.SetBuys(9, true) && city.GetBuys().Length == 8, "no place for a 9th resource to buy");
+            Check(Throws<ArgumentOutOfRangeException>(() => city.SetBuys(0, true)), "resource 0 is not a resource");
+            file.RevertAll();
+
+            // values that do not fit are refused and change nothing
+            Check(Throws<ArgumentOutOfRangeException>(() => city.Cost = 40000), "cost past two bytes");
+            Check(Throws<ArgumentOutOfRangeException>(() => city.NameId = 256), "name id past one byte");
+            Check(Throws<ArgumentOutOfRangeException>(() => city.X = -40000), "x past two bytes");
+            Check(Throws<ArgumentOutOfRangeException>(() => file.Slots[0].X = 70000), "slot x past two bytes");
+            Check(!file.IsModified, "refused values change nothing");
+
+            // slot headers
+            file.Slots[39].X = 1231;
+            file.Slots[39].Y = -5;
+            Check(ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { 1248, 1249, 1250, 1251 }), "the last slot header is at 39 * 32");
+            Check(file.Slots[39].IsModified && !file.Slots[38].IsModified, "modified slot");
+            file.Slots[39].Revert();
+            Check(!file.IsModified, "revert of a slot");
+
+            // a cleared object is all zero, and the last object ends where the table ends
+            city.Clear();
+            Check(city.IsEmpty && ChangedOffsets(data, file.ToArray()).All(x => x >= at && x < at + EmpireFile.ObjectSize), "clear empties one record");
+            file.RevertAll();
+            var last = file.Objects[199];
+            last.Kind = 3;
+            last.InvasionYears = 9;
+            Check(ChangedOffsets(data, file.ToArray()).SequenceEqual(new[] { EmpireFile.MinimumLength - 76, EmpireFile.MinimumLength - 15 }), "the last object fills the last 76 bytes of the table");
+            Eq("Invasion point", last.DisplayName, "invasion point");
+
+            // files that are too short to be an empire file
+            Check(Throws<InvalidDataException>(() => EmpireFile.Parse(new byte[0])), "an empty file is refused");
+            Check(Throws<InvalidDataException>(() => EmpireFile.Parse(new byte[EmpireFile.MinimumLength - 1])), "a file one byte short is refused");
+            Check(Throws<ArgumentNullException>(() => EmpireFile.Parse(null)), "no data is refused");
+            var small = EmpireFile.Parse(new byte[EmpireFile.MinimumLength]);
+            Check(!small.HasRoutes(0) && small.GetRoutes(0).Count == 0, "a file that ends behind the objects has no routes");
+        }
+
+        private static void EmpireRoutesTest()
+        {
+            var data = TestEmpire();
+            var file = EmpireFile.Parse(data);
+            Check(file.HasRoutes(0) && file.HasRoutes(1) && !file.HasRoutes(2) && !file.HasRoutes(-1) && !file.HasRoutes(40), "the file reaches the routes of two slots");
+            Eq(0, file.GetRoutes(2).Count, "no routes past the end of the file");
+            var routes = file.GetRoutes(0);
+            Eq(50, routes.Count, "routes of a slot");
+
+            var route = routes[1];
+            Eq(EmpireFile.RoutesOffset + 324, route.Offset, "route 1 of slot 0");
+            Eq(EmpireFile.RoutesOffset + 16200, file.GetRoutes(1)[0].Offset, "route 0 of slot 1");
+            Check(route.IsKeptByGame && !route.IsBlank, "a stored route is kept");
+            Eq(5, route.Step, "step");
+            Eq(EmpireRoute.KindSea, route.Kind, "kind");
+            Eq("Sea", EmpireNames.RouteKind(route.Kind), "kind name");
+            Eq(1, route.InUse, "in use");
+            Eq(3, route.PointCount, "point count");
+            Eq(-1, route.FirstObject, "first object");
+            Eq(-1, route.LastObject, "last object");
+            var points = route.GetPoints();
+            Check(points.Length == 3 && points[0].X == 10 && points[0].Y == 20 && points[2].X == 40 && points[2].Y == -60, "points");
+            Eq(31 + 81, route.GetLength(), "length as the game first reckons it");
+
+            // noise and blank records are no routes
+            var noise = routes[2];
+            Check(!noise.IsKeptByGame && noise.GetPoints().Length == 0 && noise.GetLength() == 0, "noise is no route");
+            var blank = file.GetRoutes(1)[0];
+            Check(blank.IsBlank && !blank.IsKeptByGame, "a record of zeros has no step, so the game empties it");
+            Check(Throws<InvalidOperationException>(() => noise.SetPoints(new[] { new EmpireRoutePoint(1, 2) })), "no points into a record that is no route");
+            Check(!file.IsModified, "a refused route edit changes nothing");
+
+            // reset gives the empty route the game writes
+            noise.Reset();
+            var bytes = file.ToArray();
+            var at = noise.Offset;
+            Check(bytes[at] == 5 && bytes[at + 320] == 1 && bytes[at + 321] == 0 && bytes[at + 322] == 0, "reset: step 5, land, no points, not in use");
+            Check(bytes[at + 316] == 0xFF && bytes[at + 317] == 0xFF && bytes[at + 318] == 0xFF && bytes[at + 319] == 0xFF, "reset: no object at either end");
+            Check(bytes.Skip(at + 1).Take(315).All(x => x == 0), "reset: everything else is zero");
+            Check(noise.IsKeptByGame && noise.IsModified && !route.IsModified, "a reset route is kept");
+            Check(ChangedOffsets(data, bytes).All(x => x >= at && x < at + EmpireFile.RouteSize), "reset stays inside its record");
+
+            noise.SetPoints(new[] { new EmpireRoutePoint(1, 2), new EmpireRoutePoint(-3, 4) });
+            noise.Kind = EmpireRoute.KindSea;
+            noise.InUse = 1;
+            bytes = file.ToArray();
+            Check(bytes.Skip(at + 8).Take(12).SequenceEqual(new byte[] { 1, 0, 2, 0, 0, 0, 0xFD, 0xFF, 4, 0, 0, 0 }), "points are six bytes each from +8");
+            Eq(2, (int)bytes[at + 321], "point count byte");
+            var reread = EmpireFile.Parse(bytes).GetRoutes(0)[2];
+            Check(reread.IsKeptByGame && reread.PointCount == 2 && reread.GetPoints()[1].X == -3 && reread.Kind == 2 && reread.InUse == 1, "route edits read back");
+            Eq(4 + 1, reread.GetLength(), "length of the new route");
+
+            // fewer points clear the ones behind them
+            route.SetPoints(new[] { new EmpireRoutePoint(7, 8) });
+            Check(file.ToArray().Skip(route.Offset + 14).Take(294).All(x => x == 0) && route.PointCount == 1, "points behind the last one are cleared");
+            var fifty = Enumerable.Range(0, 50).Select(i => new EmpireRoutePoint(i, -i)).ToArray();
+            route.SetPoints(fifty);
+            Check(route.PointCount == 50 && route.GetPoints()[49].Y == -49 && route.IsKeptByGame, "a route of 50 points");
+            Check(ChangedOffsets(data, file.ToArray()).All(x => (x >= route.Offset && x < route.Offset + 324) || (x >= at && x < at + 324)), "route edits stay inside their records");
+            Check(Throws<ArgumentOutOfRangeException>(() => route.SetPoints(fifty.Concat(fifty).ToArray())), "no route of more than 50 points");
+            Check(Throws<ArgumentOutOfRangeException>(() => route.SetPoints(new[] { new EmpireRoutePoint(40000, 0) })), "no point outside two bytes");
+            Eq(50, route.PointCount, "a refused route keeps its points");
+
+            // a step outside 1 to 50 makes the game empty the record
+            route.Step = 51;
+            Check(!route.IsKeptByGame, "step 51 is no route");
+            route.Revert();
+            Check(route.IsKeptByGame && route.PointCount == 3 && !route.IsModified, "revert of a route");
+        }
+
+        private static void EmpireSaveTest()
+        {
+            var dir = TempDir();
+            var path = Path.Combine(dir, "Pharaoh2.emp");
+            try
+            {
+                var data = TestEmpire();
+                File.WriteAllBytes(path, data);
+                var file = EmpireFile.Load(path);
+                Eq(path, file.SourcePath, "source path");
+
+                // an unchanged file is saved byte for byte
+                var copy = Path.Combine(dir, "copy", "Copy.emp");
+                file.Save(copy, false);
+                Check(File.ReadAllBytes(copy).SequenceEqual(data), "a file that was not edited is saved byte for byte");
+                Eq(copy, file.SourcePath, "the source follows the save");
+
+                file.Objects[EmpireCity].X = 55;
+                file.Slots[2].Y = 99;
+                Check(file.IsModified, "modified before the save");
+                file.Save(copy, false);
+                Check(!file.IsModified && !file.Objects[EmpireCity].IsModified, "a saved file is not modified");
+                var again = EmpireFile.Load(copy);
+                Check(again.Objects[EmpireCity].X == 55 && again.Slots[2].Y == 99, "saved edits read back");
+                Check(ChangedOffsets(data, File.ReadAllBytes(copy)).SequenceEqual(new[] { 66, 67, EmpireCityOffset + 4, EmpireCityOffset + 5 }), "the saved file differs in the edited bytes only");
+                file.Objects[EmpireCity].X = 700;
+                Check(file.IsModified, "the state after a save is what later edits are compared with");
+                file.RevertAll();
+                Eq(55, file.Objects[EmpireCity].X, "revert goes back to the last save");
+
+                // the game's own file is read-only: it is replaced only when asked, and it stays read-only
+                File.SetAttributes(copy, FileAttributes.ReadOnly);
+                Check(EmpireFile.IsReadOnly(copy) && !EmpireFile.IsReadOnly(path) && !EmpireFile.IsReadOnly(Path.Combine(dir, "none.emp")), "read-only check");
+                var before = File.ReadAllBytes(copy);
+                file.Objects[EmpireCity].Cost = 777;
+                Check(Throws<IOException>(() => file.Save(copy, false)), "a read-only file is not replaced unasked");
+                Check(File.ReadAllBytes(copy).SequenceEqual(before), "a refused save leaves the file as it was");
+                Check(file.IsModified, "a refused save leaves the changes unsaved");
+                file.Save(copy, true);
+                Eq(777, EmpireFile.Load(copy).Objects[EmpireCity].Cost, "a read-only file replaced on request");
+                Check(EmpireFile.IsReadOnly(copy), "the replaced file stays read-only");
+                Eq(0, Directory.GetFiles(Path.Combine(dir, "copy"), "*.saving").Length, "no temporary file left");
+                Check(File.ReadAllBytes(path).SequenceEqual(data), "the file that was opened is untouched");
+            }
+            finally
+            {
+                foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                }
+
+                Directory.Delete(dir, true);
+            }
         }
     }
 }
