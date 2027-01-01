@@ -7,7 +7,7 @@
     <Grid RowDefinitions="Auto,Auto,*">
         <StackPanel Spacing="2">
             <TextBlock Classes="title" Text="PAK Tool" />
-            <TextBlock Classes="subtitle" Text="Open Pharaoh mission PAK archives, inspect SAV entries, replace data, and rebuild the archive." />
+            <TextBlock Classes="subtitle" Text="Open Pharaoh mission PAK archives, inspect SAV entries with their map and objectives, replace data, and rebuild the archive." />
         </StackPanel>
 
         <Border Grid.Row="1" Classes="card" Margin="{StaticResource SectionMargin}">
@@ -25,35 +25,62 @@
             </StackPanel>
         </Border>
 
-        <Border Grid.Row="2" Classes="panel">
-            <Grid RowDefinitions="Auto,*">
-                <Grid Classes="listheader" ColumnDefinitions="0.7*,2*,2*,1.2*,0.9*,1.1*,1*,1*">
-                    <TextBlock x:Name="IdHeader" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="ID" Tag="Id" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="NameHeader" Grid.Column="1" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Name" Tag="Name" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="MissionHeader" Grid.Column="2" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Mission" Tag="Mission" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="FileHeader" Grid.Column="3" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="File" Tag="File" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="VersionHeader" Grid.Column="4" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Version" Tag="Version" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="OffsetHeader" Grid.Column="5" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Offset" Tag="Offset" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="SizeHeader" Grid.Column="6" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Size" Tag="Size" Tapped="SortHeader_Tapped" />
-                    <TextBlock x:Name="StateHeader" Grid.Column="7" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="State" Tag="State" Tapped="SortHeader_Tapped" />
+        <Grid x:Name="PanelsGrid" Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2.2*" MinWidth="320" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="*" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Classes="panel">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Classes="listheader" ColumnDefinitions="0.7*,2*,2*,1.2*,0.9*,1.1*,1*,1*">
+                        <TextBlock x:Name="IdHeader" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="ID" Tag="Id" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="NameHeader" Grid.Column="1" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Name" Tag="Name" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="MissionHeader" Grid.Column="2" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Mission" Tag="Mission" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="FileHeader" Grid.Column="3" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="File" Tag="File" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="VersionHeader" Grid.Column="4" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Version" Tag="Version" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="OffsetHeader" Grid.Column="5" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Offset" Tag="Offset" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="SizeHeader" Grid.Column="6" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="Size" Tag="Size" Tapped="SortHeader_Tapped" />
+                        <TextBlock x:Name="StateHeader" Grid.Column="7" Classes="header sortable" Margin="{StaticResource CardHeaderPadding}" Text="State" Tag="State" Tapped="SortHeader_Tapped" />
+                    </Grid>
+                    <ListBox x:Name="EntriesListBox" Grid.Row="1" Classes="data" SelectionMode="Single" SelectionChanged="EntriesListBox_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="views:PakEntryRow">
+                                <Grid ColumnDefinitions="0.7*,2*,2*,1.2*,0.9*,1.1*,1*,1*" Margin="0,6">
+                                    <TextBlock Text="{Binding IdText}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding MissionDisplayName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{Binding FileDisplayName}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="4" Text="{Binding FileVersionText}" />
+                                    <TextBlock Grid.Column="5" Classes="mono" Text="{Binding OffsetText}" />
+                                    <TextBlock Grid.Column="6" Text="{Binding SizeText}" />
+                                    <TextBlock Grid.Column="7" Text="{Binding StateText}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                 </Grid>
-                <ListBox x:Name="EntriesListBox" Grid.Row="1" Classes="data" SelectionMode="Single" SelectionChanged="EntriesListBox_SelectionChanged">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="views:PakEntryRow">
-                            <Grid ColumnDefinitions="0.7*,2*,2*,1.2*,0.9*,1.1*,1*,1*" Margin="0,6">
-                                <TextBlock Text="{Binding IdText}" />
-                                <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="2" Text="{Binding MissionDisplayName}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="3" Text="{Binding FileDisplayName}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="4" Text="{Binding FileVersionText}" />
-                                <TextBlock Grid.Column="5" Classes="mono" Text="{Binding OffsetText}" />
-                                <TextBlock Grid.Column="6" Text="{Binding SizeText}" />
-                                <TextBlock Grid.Column="7" Text="{Binding StateText}" />
-                            </Grid>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </Grid>
-        </Border>
+            </Border>
+
+            <GridSplitter Grid.Column="1" ResizeDirection="Columns" DragCompleted="Splitter_DragCompleted" />
+
+            <Border Grid.Column="2" Classes="panel" Padding="{StaticResource CardPadding}">
+                <Grid RowDefinitions="Auto,1.1*,*">
+                    <TextBlock x:Name="MissionTitleTextBlock" Text="Mission" FontWeight="SemiBold" TextWrapping="Wrap" />
+
+                    <Border x:Name="MinimapHost" Grid.Row="1" Margin="0,8,0,8" CornerRadius="{StaticResource CardCornerRadius}" ClipToBounds="True" Background="#FF14181E" SizeChanged="MinimapHost_SizeChanged">
+                        <Grid>
+                            <Image x:Name="MinimapImage" Margin="8" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapInterpolationMode="None" />
+                            <TextBlock x:Name="MinimapOverlayTextBlock" Margin="12" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.75" TextWrapping="Wrap" TextAlignment="Center" Text="Select a mission to see its map" />
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <SelectableTextBlock x:Name="MissionInfoTextBlock" TextWrapping="Wrap" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

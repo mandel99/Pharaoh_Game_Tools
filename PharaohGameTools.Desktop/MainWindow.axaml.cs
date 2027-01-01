@@ -23,6 +23,7 @@ public partial class MainWindow : Window
         _layoutSettings = LayoutSettingsStore.Load();
         ApplyWindowLayout();
         SgToolViewHost.ApplyLayout(_layoutSettings.SgTool);
+        PakToolViewHost.ApplyLayout(_layoutSettings.PakTool);
         SgToolViewHost.HideSystemItemsChanged += (_, hide) => MenuHideSystemItemsItem.IsChecked = hide;
 
         PositionChanged += (_, _) => TrackNormalBounds();
@@ -121,6 +122,7 @@ public partial class MainWindow : Window
         settings.Height = _lastNormalSize.Height;
         settings.IsMaximized = WindowState == WindowState.Maximized;
         _layoutSettings.SgTool = SgToolViewHost.CaptureLayout();
+        _layoutSettings.PakTool = PakToolViewHost.CaptureLayout();
         LayoutSettingsStore.Save(_layoutSettings);
         base.OnClosed(e);
     }

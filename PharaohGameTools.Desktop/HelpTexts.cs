@@ -53,13 +53,20 @@ internal static class HelpTexts
         PAK Tool
 
         Purpose
-        Open Pharaoh mission PAK archives, inspect contained SAV entries, replace entries, and rebuild the archive.
+        Open Pharaoh mission PAK archives, inspect contained SAV entries with their map and objectives, replace entries, and rebuild the archive.
 
         Main workflow
         1. Open a PAK file from File > Open File... or the Open PAK button.
         2. Browse and sort entries in the list by Name, File, Offset, Size, or State.
-        3. Extract an entry or replace it with a SAV or MAP file.
-        4. Use Save PAK or Save File... to write the rebuilt archive.
+        3. Select an entry to see its mission in the panel on the right.
+        4. Extract an entry or replace it with a SAV or MAP file.
+        5. Use Save PAK or Save File... to write the rebuilt archive.
+
+        Mission panel
+        - The minimap is drawn from the terrain and the buildings of the mission, in the colours of the game's minimap.
+        - Objectives are the win conditions of the mission: population, housing, ratings, time limit and survival time.
+        - Monuments and burial provisions are listed when the mission has them.
+        - Drag the splitter between the list and the panel to resize them.
 
         Batch operations
         - Batch Export writes the current PAK entries as individual SAV files.

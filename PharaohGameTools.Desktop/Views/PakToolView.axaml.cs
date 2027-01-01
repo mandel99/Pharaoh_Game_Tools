@@ -1,6 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using PharaohGameTools.Core;
 using PharaohGameTools.Desktop.Infrastructure;
 using System.Collections.ObjectModel;
@@ -26,9 +29,19 @@ public partial class PakToolView : UserControl
     private static readonly FileFilter PakFilter = new("PAK archives", ".pak");
     private static readonly FileFilter SavFilter = new("Save files", ".sav");
     private readonly ObservableCollection<PakEntryRow> _rows = new();
+    private const double DefaultListPaneRatio = 2.2;
+    private const double DefaultMissionPaneRatio = 1;
+    private const int MaxMinimapScale = 6;
     private PakContainer? _pakContainer;
     private string _sortKey = "Id";
     private bool _sortDescending;
+    private bool _layoutTouched;
+
+    // The mission shown in the side panel: the data it was read from, what was read, and the request that asked for it.
+    private byte[]? _missionData;
+    private MissionPreview? _mission;
+    private int _missionRequest;
+    private WriteableBitmap? _minimapBitmap;
 
     private sealed class PakBatchImportResult
     {
@@ -49,6 +62,42 @@ public partial class PakToolView : UserControl
         StatusBanner.Set(StatusSeverity.Informational, "Ready", "Open a PAK file to inspect its entries.");
         UpdateSortHeaders();
         UpdateSelectionState();
+    }
+
+    // Named columns are not generated as fields, so they are looked up by position.
+    private ColumnDefinition ListPaneColumn => PanelsGrid.ColumnDefinitions[0];
+    private ColumnDefinition MissionPaneColumn => PanelsGrid.ColumnDefinitions[2];
+
+    internal PakToolLayoutSettings CaptureLayout()
+    {
+        return new PakToolLayoutSettings
+        {
+            HasSavedLayout = _layoutTouched && ListPaneColumn.ActualWidth > 0,
+            ListPaneRatio = ListPaneColumn.ActualWidth,
+            MissionPaneRatio = MissionPaneColumn.ActualWidth
+        };
+    }
+
+    internal void ApplyLayout(PakToolLayoutSettings? settings)
+    {
+        if (settings == null || !settings.HasSavedLayout)
+        {
+            return;
+        }
+
+        _layoutTouched = true;
+        ListPaneColumn.Width = Star(settings.ListPaneRatio, DefaultListPaneRatio);
+        MissionPaneColumn.Width = Star(settings.MissionPaneRatio, DefaultMissionPaneRatio);
+    }
+
+    private static GridLength Star(double value, double fallback)
+    {
+        return new GridLength(value > 0 && double.IsFinite(value) ? value : fallback, GridUnitType.Star);
+    }
+
+    private void Splitter_DragCompleted(object? sender, VectorEventArgs e)
+    {
+        _layoutTouched = true;
     }
 
     public async Task PromptOpenAsync()
@@ -369,6 +418,187 @@ public partial class PakToolView : UserControl
         BatchExportButton.IsEnabled = hasContainer;
         BatchImportButton.IsEnabled = hasContainer;
         UpdateSelectionInfo(GetSelectedEntry());
+        UpdateMissionPreview(GetSelectedEntry());
+    }
+
+    /// <summary>
+    /// Shows the map and the objectives of the selected entry in the side panel. The entry is read on a
+    /// background thread; an answer that arrives after the selection has moved on is dropped.
+    /// </summary>
+    private async void UpdateMissionPreview(PakEntry? entry)
+    {
+        int request = ++_missionRequest;
+        if (entry == null)
+        {
+            ShowMission(null, null);
+            return;
+        }
+
+        byte[] data = entry.Data;
+        if (_mission == null || !ReferenceEquals(data, _missionData))
+        {
+            MissionPreview? mission = null;
+            string? failure = null;
+            try
+            {
+                mission = await Task.Run(() => MissionPreview.Load(data));
+            }
+            catch (Exception ex)
+            {
+                failure = ex.Message;
+            }
+
+            if (request != _missionRequest)
+            {
+                return;
+            }
+
+            if (mission == null)
+            {
+                _missionData = null;
+                _mission = null;
+                ShowMissionProblem(entry, failure ?? "This entry could not be read.");
+                return;
+            }
+
+            _missionData = data;
+            _mission = mission;
+        }
+
+        ShowMission(entry, _mission);
+    }
+
+    private void ShowMission(PakEntry? entry, MissionPreview? mission)
+    {
+        if (entry == null || mission == null)
+        {
+            MissionTitleTextBlock.Text = "Mission";
+            MissionInfoTextBlock.Text = _pakContainer == null
+                ? "Open a PAK file and select a mission to see its map and objectives."
+                : "Select a mission to see its map and objectives.";
+            ShowMinimap(null, "No mission selected");
+            return;
+        }
+
+        MissionInfo? info = mission.Info;
+        if (info == null)
+        {
+            ShowMissionProblem(entry, mission.Problem ?? "This entry could not be read.");
+            return;
+        }
+
+        MissionTitleTextBlock.Text = string.IsNullOrWhiteSpace(info.Title) ? entry.DisplayName : info.Title;
+        MissionInfoTextBlock.Text = BuildMissionText(entry, info);
+        ShowMinimap(mission.Minimap, mission.Problem ?? "No map");
+    }
+
+    private void ShowMissionProblem(PakEntry entry, string problem)
+    {
+        MissionTitleTextBlock.Text = entry.DisplayName;
+        MissionInfoTextBlock.Text = problem;
+        ShowMinimap(null, "No map");
+    }
+
+    private static string BuildMissionText(PakEntry entry, MissionInfo info)
+    {
+        var text = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(entry.CityName))
+        {
+            text.AppendLine($"City: {entry.CityName}");
+        }
+
+        text.AppendLine($"Start: {MissionInfo.FormatYear(info.StartYear)}");
+        text.AppendLine($"Funds: {info.InitialFunds} Db");
+        text.AppendLine($"Map: {info.MapWidth} x {info.MapHeight} tiles");
+
+        List<string> objectives = info.GetObjectives();
+        if (objectives.Count == 0)
+        {
+            objectives.Add("None set");
+        }
+
+        AppendMissionSection(text, "Objectives", objectives);
+        AppendMissionSection(text, "Monuments", info.GetMonuments());
+        AppendMissionSection(text, "Burial provisions", info.GetBurialProvisions());
+        if (info.HasOwnDescription)
+        {
+            text.AppendLine();
+            text.AppendLine("Description");
+            text.AppendLine(info.Description);
+        }
+
+        return text.ToString().TrimEnd();
+    }
+
+    private static void AppendMissionSection(StringBuilder text, string title, List<string> lines)
+    {
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        text.AppendLine();
+        text.AppendLine(title);
+        foreach (string line in lines)
+        {
+            text.AppendLine($"\u2022 {line}");
+        }
+    }
+
+    private void ShowMinimap(SgPixels? minimap, string placeholder)
+    {
+        if (minimap == null)
+        {
+            MinimapImage.Source = null;
+            MinimapOverlayTextBlock.Text = placeholder;
+            MinimapOverlayTextBlock.IsVisible = true;
+            return;
+        }
+
+        _minimapBitmap = BitmapInterop.ToBitmap(minimap.Argb, minimap.Width, minimap.Height, _minimapBitmap);
+        MinimapImage.Source = _minimapBitmap;
+        MinimapImage.InvalidateVisual();
+        MinimapOverlayTextBlock.IsVisible = false;
+        FitMinimap();
+    }
+
+    /// <summary>
+    /// Enlarges the minimap as far as the panel allows in steps that keep its tiles sharp: a whole number of
+    /// times, or a whole number of screen pixels for each map pixel where the display is scaled. A map larger
+    /// than the panel is scaled down to fit.
+    /// </summary>
+    private void FitMinimap()
+    {
+        if (MinimapImage.Source is not WriteableBitmap bitmap)
+        {
+            return;
+        }
+
+        Thickness margin = MinimapImage.Margin;
+        double availableWidth = MinimapHost.Bounds.Width - margin.Left - margin.Right;
+        double availableHeight = MinimapHost.Bounds.Height - margin.Top - margin.Bottom;
+        double fit = Math.Min(availableWidth / bitmap.PixelSize.Width, availableHeight / bitmap.PixelSize.Height);
+        if (double.IsFinite(fit) && fit >= 1)
+        {
+            double displayScaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+            double scale = Math.Max(Math.Floor(fit), Math.Floor(fit * displayScaling) / displayScaling);
+            scale = Math.Min(scale, MaxMinimapScale);
+            MinimapImage.Stretch = Stretch.Fill;
+            MinimapImage.StretchDirection = StretchDirection.Both;
+            MinimapImage.Width = bitmap.PixelSize.Width * scale;
+            MinimapImage.Height = bitmap.PixelSize.Height * scale;
+            return;
+        }
+
+        MinimapImage.Stretch = Stretch.Uniform;
+        MinimapImage.StretchDirection = StretchDirection.DownOnly;
+        MinimapImage.Width = double.NaN;
+        MinimapImage.Height = double.NaN;
+    }
+
+    private void MinimapHost_SizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        FitMinimap();
     }
 
     private void UpdateSelectionInfo(PakEntry? entry)

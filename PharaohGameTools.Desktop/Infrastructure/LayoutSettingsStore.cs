@@ -7,6 +7,7 @@ internal sealed class LayoutSettings
     public int Version { get; set; }
     public MainWindowLayoutSettings MainWindow { get; set; } = new();
     public SgToolLayoutSettings SgTool { get; set; } = new();
+    public PakToolLayoutSettings PakTool { get; set; } = new();
 }
 
 internal sealed class MainWindowLayoutSettings
@@ -30,6 +31,16 @@ internal sealed class SgToolLayoutSettings
     public double RightPaneRatio { get; set; }
     public double PreviewPaneRatio { get; set; }
     public double DetailsPaneRatio { get; set; }
+}
+
+/// <summary>
+/// Relative (star) sizes of the PAK tool panes.
+/// </summary>
+internal sealed class PakToolLayoutSettings
+{
+    public bool HasSavedLayout { get; set; }
+    public double ListPaneRatio { get; set; }
+    public double MissionPaneRatio { get; set; }
 }
 
 internal static class LayoutSettingsStore

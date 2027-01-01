@@ -94,6 +94,9 @@ namespace PharaohGameTools.Core
                 T("save follows the game's reading order", SaveGameReadOrder),
                 T("save and read-only files", SaveOverReadOnly),
                 T("batch import of image ids from 10000", BatchLargeIds),
+                T("pk explode", PkExplodeTest),
+                T("mission objectives and minimap", MissionPreviewTest),
+                T("mission preview of damaged data and maps", MissionPreviewEdges),
             };
 
             foreach (var test in tests)
@@ -847,6 +850,393 @@ namespace PharaohGameTools.Core
             Eq(SgAnimationKind.Water, deep.Kind, "deep water");
             Eq(deepGroup.StartImage + 3, deep.Frames[0].Image, "deep first");
             Eq(deepGroup.StartImage + 78, deep.Frames[5].Image, "deep last");
+        }
+
+        /// <summary>Writes the bits of a PKWARE stream, the low bit of every byte first.</summary>
+        private sealed class PkWriter
+        {
+            private readonly List<byte> _bytes = new List<byte>();
+            private int _used = 8;
+
+            public PkWriter(int dictionaryBits)
+            {
+                _bytes.Add(0);
+                _bytes.Add((byte)dictionaryBits);
+            }
+
+            public PkWriter Bits(int value, int count)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (_used == 8)
+                    {
+                        _bytes.Add(0);
+                        _used = 0;
+                    }
+
+                    _bytes[_bytes.Count - 1] |= (byte)(((value >> i) & 1) << _used++);
+                }
+
+                return this;
+            }
+
+            /// <summary>The bits of a code as the stream holds them, in the order given.</summary>
+            public PkWriter Code(string bits)
+            {
+                foreach (var bit in bits) Bits(bit - '0', 1);
+                return this;
+            }
+
+            public PkWriter Literals(byte[] data)
+            {
+                foreach (var value in data) Bits(0, 1).Bits(value, 8);
+                return this;
+            }
+
+            /// <summary>The length code 519 that ends a stream.</summary>
+            public byte[] End()
+            {
+                Code("10000000").Bits(255, 8);
+                return _bytes.ToArray();
+            }
+        }
+
+        private static string FailureOf(Action action)
+        {
+            try
+            {
+                action();
+                return null;
+            }
+            catch (InvalidDataException ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        private static void PkExplodeTest()
+        {
+            // the example stream of zlib's blast: two literals and a copy that overlaps itself
+            var sample = new byte[] { 0x00, 0x04, 0x82, 0x24, 0x25, 0x8f, 0x80, 0x7f };
+            Eq("AIAIAIAIAIAIA", System.Text.Encoding.ASCII.GetString(PkExplode.Decompress(sample, 0, sample.Length, 13)), "blast sample");
+
+            // the stream may sit inside a larger buffer
+            var padded = new byte[sample.Length + 7];
+            Array.Copy(sample, 0, padded, 3, sample.Length);
+            Eq("AIAIAIAIAIAIA", System.Text.Encoding.ASCII.GetString(PkExplode.Decompress(padded, 3, sample.Length, 13)), "sample at an offset");
+
+            // a copy of two bytes has two low distance bits whatever the dictionary size
+            var pair = new PkWriter(6).Literals(new byte[] { (byte)'a', (byte)'b' }).Code("1101").Code("11").Bits(1, 2).End();
+            Eq("abab", System.Text.Encoding.ASCII.GetString(PkExplode.Decompress(pair, 0, pair.Length, 4)), "copy of two bytes");
+
+            var data = new byte[3000];
+            Rng.NextBytes(data);
+            var packed = new PkWriter(6).Literals(data).End();
+            Check(PkExplode.Decompress(packed, 0, packed.Length, data.Length).SequenceEqual(data), "literals round trip");
+            Eq(0, PkExplode.Decompress(new PkWriter(4).End(), 0, 4, 0).Length, "empty stream");
+
+            Check(FailureOf(() => PkExplode.Decompress(packed, 0, packed.Length - 2, data.Length)) != null, "cut stream is refused");
+            Check(FailureOf(() => PkExplode.Decompress(packed, 0, packed.Length, data.Length - 1)) != null, "longer than expected is refused");
+            Check(FailureOf(() => PkExplode.Decompress(packed, 0, packed.Length, data.Length + 1)) != null, "shorter than expected is refused");
+            Check(FailureOf(() => PkExplode.Decompress(sample, 0, sample.Length, 5)) != null, "copy past the expected size is refused");
+            Check(FailureOf(() => PkExplode.Decompress(new byte[] { 1, 6, 0, 0 }, 0, 4, 1)) != null, "coded literals are refused");
+            Check(FailureOf(() => PkExplode.Decompress(new byte[] { 0, 7, 0, 0 }, 0, 4, 1)) != null, "unknown dictionary size is refused");
+            Check(FailureOf(() => PkExplode.Decompress(sample, 4, 8, 13)) != null, "range outside the buffer is refused");
+            var early = new PkWriter(6).Code("111").Code("11").Bits(0, 6).End();
+            Check(FailureOf(() => PkExplode.Decompress(early, 0, early.Length, 3)) != null, "copy from before the start is refused");
+        }
+
+        private enum Stored
+        {
+            Plain,
+            Raw,
+            Zeros,
+            Packed
+        }
+
+        /// <summary>Builds a saved game or a .map file out of a few chunks; the chunks not given are empty.</summary>
+        private sealed class ChunkFileBuilder
+        {
+            private sealed class Chunk
+            {
+                public int Size, Count;
+                public Stored Stored;
+                public byte[] Data;
+            }
+
+            private readonly Dictionary<int, Chunk> _chunks = new Dictionary<int, Chunk>();
+            public bool Map;
+            public int ChunkCount;
+            public int DictionaryBits = 6;
+
+            public void Add(int index, int size, int count, Stored stored, byte[] data)
+            {
+                _chunks[index] = new Chunk { Size = size, Count = count, Stored = stored, Data = data };
+            }
+
+            public byte[] Build()
+            {
+                var bytes = new List<byte>();
+                bytes.AddRange(Map ? BitConverter.GetBytes(0x5350414Du) : new byte[] { 3, 1, 0, 0 });
+                bytes.AddRange(BitConverter.GetBytes(147));
+                bytes.AddRange(BitConverter.GetBytes(ChunkCount));
+                var body = new List<byte>();
+                for (var index = 0; index < 300; index++)
+                {
+                    Chunk chunk;
+                    _chunks.TryGetValue(index, out chunk);
+                    bytes.AddRange(BitConverter.GetBytes(chunk != null && chunk.Stored != Stored.Plain ? 1u : 0u));
+                    bytes.AddRange(BitConverter.GetBytes(0x00600000u + (uint)index));
+                    bytes.AddRange(BitConverter.GetBytes(chunk != null ? chunk.Size : 0));
+                    bytes.AddRange(BitConverter.GetBytes(chunk != null ? chunk.Count : 0));
+                    bytes.AddRange(BitConverter.GetBytes(0u));
+                    if (chunk == null)
+                    {
+                        continue;
+                    }
+
+                    switch (chunk.Stored)
+                    {
+                        case Stored.Raw:
+                            body.AddRange(BitConverter.GetBytes(int.MinValue));
+                            body.AddRange(chunk.Data);
+                            break;
+                        case Stored.Zeros:
+                            body.AddRange(BitConverter.GetBytes(0));
+                            break;
+                        case Stored.Packed:
+                            var packed = new PkWriter(DictionaryBits).Literals(chunk.Data).End();
+                            body.AddRange(BitConverter.GetBytes(packed.Length));
+                            body.AddRange(packed);
+                            break;
+                        default:
+                            body.AddRange(chunk.Data);
+                            break;
+                    }
+                }
+
+                bytes.AddRange(body);
+                return bytes.ToArray();
+            }
+        }
+
+        private const int MapGrid = 228;
+        private const int MapTiles = MapGrid * MapGrid;
+        private const int TestMapSize = 4;
+        private const int TestMapStart = (((MapGrid - TestMapSize) / 2) * MapGrid) + ((MapGrid - TestMapSize) / 2);
+
+        private static byte[] TestScenario()
+        {
+            var scenario = new byte[1592];
+            Action<int, int> put = (offset, value) => BitConverter.GetBytes(value).CopyTo(scenario, offset);
+            BitConverter.GetBytes((short)-2500).CopyTo(scenario, 0x00);
+            put(0x20, 5000);
+            put(0x2C, TestMapSize);
+            put(0x30, TestMapSize);
+            put(0x34, TestMapStart);
+            System.Text.Encoding.ASCII.GetBytes("Test Mission").CopyTo(scenario, 0x3C);
+            System.Text.Encoding.ASCII.GetBytes("Hold the border.").CopyTo(scenario, 0x7C);
+            put(0x34C, 15);
+            put(0x350, 33);
+            put(0x358, 40);
+            put(0x35C, 6);
+            put(0x360, 2);
+            scenario[0x364] = 1;
+            scenario[0x367] = 1;
+            put(0x370, 1);
+            put(0x374, 8);
+            put(0x380, 1);
+            put(0x384, 1500);
+            BitConverter.GetBytes((short)18).CopyTo(scenario, 0x508);
+            BitConverter.GetBytes((short)21).CopyTo(scenario, 0x50C);
+            put(0x510 + (13 * 4), 10);
+            put(0x510 + (26 * 4), 15);
+            return scenario;
+        }
+
+        /// <summary>
+        /// The grids of a map of 4 x 4 tiles in the middle of the grid. Its four corner tiles lie outside the
+        /// diamond of the map; the corner (0, 0) is water without the outside-map flag, like the stray land of
+        /// maps made in the editor.
+        /// </summary>
+        private static ChunkFileBuilder TestMission(bool map)
+        {
+            var terrain = new uint[MapTiles];
+            var random = new byte[MapTiles];
+            var sprites = new byte[MapTiles];
+            var buildingIds = new ushort[MapTiles];
+            for (var i = 0; i < MapTiles; i++) terrain[i] = 0x80000;
+            Action<int, int, uint, byte> tile = (x, y, flags, rnd) =>
+            {
+                terrain[TestMapStart + x + (y * MapGrid)] = flags;
+                random[TestMapStart + x + (y * MapGrid)] = rnd;
+            };
+            for (var y = 0; y < TestMapSize; y++)
+            {
+                for (var x = 0; x < TestMapSize; x++) tile(x, y, 0, 0);
+            }
+
+            tile(0, 0, 0x4, 0);
+            tile(3, 0, 0x80000, 0);
+            tile(0, 3, 0x80000, 0);
+            tile(3, 3, 0x80000, 0);
+            tile(1, 0, 0x4, 0);
+            sprites[TestMapStart + 1] = 9;
+            tile(2, 0, 0, 7);
+            tile(0, 1, 0x8, 0);
+            buildingIds[TestMapStart + MapGrid] = 3;
+            tile(1, 1, 0x8, 0);
+            buildingIds[TestMapStart + MapGrid + 1] = 1;
+            tile(2, 1, 0x1, 2);
+            tile(3, 1, 0x8, 0);
+            buildingIds[TestMapStart + MapGrid + 3] = 2;
+            tile(0, 2, 0x40000, 4);
+            tile(1, 2, 0x40000, 3);
+            tile(2, 2, 0x40, 0);
+            tile(1, 3, 0x4, 1);
+            tile(2, 3, 0x2, 0);
+
+            var buildings = new byte[264 * 4];
+            BitConverter.GetBytes((short)72).CopyTo(buildings, 264 + 0x10);
+            BitConverter.GetBytes((short)15).CopyTo(buildings, (264 * 2) + 0x10);
+            BitConverter.GetBytes((short)90).CopyTo(buildings, (264 * 3) + 0x10);
+
+            var terrainBytes = new byte[MapTiles * 4];
+            Buffer.BlockCopy(terrain, 0, terrainBytes, 0, terrainBytes.Length);
+            var idBytes = new byte[MapTiles * 2];
+            Buffer.BlockCopy(buildingIds, 0, idBytes, 0, idBytes.Length);
+
+            var file = new ChunkFileBuilder { Map = map, ChunkCount = map ? 24 : 76 };
+            if (map)
+            {
+                file.Add(4, 4, MapTiles, Stored.Zeros, null);
+                file.Add(6, 4, MapTiles, Stored.Packed, terrainBytes);
+                file.Add(8, 1, MapTiles, Stored.Raw, random);
+                file.Add(14, 1592, 1, Stored.Plain, TestScenario());
+            }
+            else
+            {
+                file.Add(7, 4, MapTiles, Stored.Zeros, null);
+                file.Add(9, 2, MapTiles, Stored.Raw, idBytes);
+                file.Add(10, 4, MapTiles, Stored.Packed, terrainBytes);
+                file.Add(14, 1, MapTiles, Stored.Plain, sprites);
+                file.Add(15, 1, MapTiles, Stored.Plain, random);
+                file.Add(32, 264, 4, Stored.Packed, buildings);
+                file.Add(75, 1592, 1, Stored.Plain, TestScenario());
+            }
+
+            return file;
+        }
+
+        /// <summary>Checks the two pixels the minimap draws for a tile of the test map.</summary>
+        private static void TileIs(SgPixels image, int x, int y, ushort left, ushort right, string what)
+        {
+            var pixel = ((x + y - 1) * image.Width) + (x - y + 2);
+            Eq(SgImageCodec.Rgb555ToArgb(left), image.Argb[pixel], what + " left");
+            Eq(SgImageCodec.Rgb555ToArgb(right), image.Argb[pixel + 1], what + " right");
+        }
+
+        private static void MissionPreviewTest()
+        {
+            var data = TestMission(false).Build();
+            var file = SavedGameFile.TryParse(data);
+            Check(file != null && !file.IsMap, "saved game is read");
+            Eq(147, file.Version, "version");
+            Eq(76, file.ChunkCount, "chunk count");
+            Check(file.HasChunk(10, 4, MapTiles) && !file.HasChunk(10, 2, MapTiles) && !file.HasChunk(76), "chunk shapes");
+            Eq(0, file.ReadChunk(7).Count(x => x != 0), "chunk of zeros");
+            Eq(data.Length - 1592, file.GetStoredOffset(file.ScenarioChunk), "scenario is the last chunk");
+
+            var preview = MissionPreview.Load(data);
+            Check(preview.Problem == null, "no problem: " + preview.Problem);
+            var info = preview.Info;
+            Eq("Test Mission", info.Title, "title");
+            Eq("Hold the border.", info.Description, "description");
+            Check(info.HasOwnDescription, "own description");
+            Eq(-2500, info.StartYear, "start year");
+            Eq(5000, info.InitialFunds, "funds");
+            Eq(TestMapSize, info.MapWidth, "map width");
+            Eq(TestMapStart, info.MapGridStart, "map start");
+            Eq("Population of 1500|6 Meager Shanties|Culture rating of 15|Kingdom rating of 40|Time limit of 8 years (until 2492 BC)",
+                string.Join("|", info.GetObjectives()), "objectives");
+            Eq("Small Mastaba|Sphinx", string.Join("|", info.GetMonuments()), "monuments");
+            Eq("Pottery: 1000|Granite: 15", string.Join("|", info.GetBurialProvisions()), "burial provisions");
+            Eq("2500 BC", MissionInfo.FormatYear(-2500), "year BC");
+
+            // tile (x, y) is drawn at (x - y, x + y); the picture is two pixels wider and one higher than the map
+            var image = preview.Minimap;
+            Eq(TestMapSize + 2, image.Width, "minimap width");
+            Eq(TestMapSize + 1, image.Height, "minimap height");
+            TileIs(image, 1, 0, 0xEF37, 0xE716, "bridge");
+            TileIs(image, 2, 0, 0xF6EF, 0xF2D1, "land");
+            TileIs(image, 0, 1, 0xEB58, 0xFBDB, "water lift");
+            TileIs(image, 1, 1, 0xE000, 0xD400, "building of kind 2");
+            TileIs(image, 2, 1, 0x8165, 0x9923, "trees");
+            TileIs(image, 3, 1, 0xFFFA, 0xFB51, "house");
+            TileIs(image, 0, 2, 0xA1CD, 0xAE2E, "marsh");
+            TileIs(image, 1, 2, 0xAE45, 0xA585, "marsh drawn as trees");
+            TileIs(image, 2, 2, 0xEF37, 0xE716, "road");
+            TileIs(image, 3, 2, 0xEECF, 0xE68C, "plain land");
+            TileIs(image, 1, 3, 0x996B, 0x9D8C, "water");
+            TileIs(image, 2, 3, 0xE693, 0xC18C, "rock");
+            Eq(0u, image.Argb[0], "corner of the picture is transparent");
+            Eq(24, image.Argb.Count(x => x != 0), "two pixels for each of the 12 tiles of the diamond");
+        }
+
+        private static void MissionPreviewEdges()
+        {
+            // a survival mission and open play
+            var builder = TestMission(false);
+            var scenario = TestScenario();
+            Array.Clear(scenario, 0x370, 4);
+            BitConverter.GetBytes(1).CopyTo(scenario, 0x378);
+            BitConverter.GetBytes(1).CopyTo(scenario, 0x37C);
+            System.Text.Encoding.ASCII.GetBytes("Brief description of this map, for players.").CopyTo(scenario, 0x7C);
+            builder.Add(75, 1592, 1, Stored.Plain, scenario);
+            var survival = MissionPreview.Load(builder.Build()).Info;
+            Check(survival.GetObjectives().Contains("Survive for 1 year (until 2499 BC)"), "survival: " + string.Join("|", survival.GetObjectives()));
+            Check(!survival.GetObjectives().Any(x => x.StartsWith("Time limit")), "no time limit");
+            Check(!survival.HasOwnDescription, "editor placeholder is not a description");
+            scenario[0x288] = 1;
+            builder.Add(75, 1592, 1, Stored.Plain, scenario);
+            Eq(1, MissionPreview.Load(builder.Build()).Info.GetObjectives().Count, "open play has one line");
+
+            // a map file has only land
+            var mapData = TestMission(true).Build();
+            Check(SavedGameFile.TryParse(mapData).IsMap, "map file is recognised");
+            var map = MissionPreview.Load(mapData);
+            Eq("Test Mission", map.Info.Title, "map title");
+            Eq(TestMapSize + 2, map.Minimap.Width, "map minimap width");
+            TileIs(map.Minimap, 1, 3, 0x996B, 0x9D8C, "map water");
+            TileIs(map.Minimap, 1, 0, 0x9D8C, 0x996B, "map water without a bridge");
+            TileIs(map.Minimap, 3, 1, 0xEECF, 0xE68C, "building flag without a building is land");
+
+            // damaged data gives a problem, not an exception
+            var good = TestMission(false).Build();
+            var noise = new byte[7000];
+            Rng.NextBytes(noise);
+            foreach (var bad in new[] { new byte[0], new byte[100], noise, good.Take(6012 + 5000).ToArray(), good.Take(good.Length - 1).ToArray() })
+            {
+                var preview = MissionPreview.Load(bad);
+                Check(preview.Info == null && preview.Minimap == null && !string.IsNullOrEmpty(preview.Problem), "no preview of " + bad.Length + " bytes");
+            }
+
+            Check(MissionPreview.Load(null).Problem != null, "no preview of nothing");
+
+            // a terrain chunk that cannot be expanded leaves the objectives readable
+            var broken = TestMission(false);
+            broken.DictionaryBits = 9;
+            var half = MissionPreview.Load(broken.Build());
+            Check(half.Info != null && half.Minimap == null && !string.IsNullOrEmpty(half.Problem), "objectives without a map: " + half.Problem);
+            Eq("Test Mission", half.Info.Title, "title without a map");
+
+            // a map size that does not fit the grid
+            var wide = TestMission(false);
+            var wideScenario = TestScenario();
+            BitConverter.GetBytes(500).CopyTo(wideScenario, 0x2C);
+            wide.Add(75, 1592, 1, Stored.Plain, wideScenario);
+            var noMap = MissionPreview.Load(wide.Build());
+            Check(noMap.Info != null && noMap.Minimap == null && noMap.Problem != null, "no map for a size outside the grid");
         }
     }
 }

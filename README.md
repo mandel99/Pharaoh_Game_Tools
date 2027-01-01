@@ -13,6 +13,7 @@ Tools for the data files of Pharaoh. The app is built with [Avalonia](https://av
   - replaces images from PNG, BMP, JPEG, GIF or WebP files
   - batch export and import of PNG files
 - `PAK Tool` for opening, browsing, exporting and importing mission files
+- a mission panel in the PAK Tool with the minimap, objectives, monuments and burial provisions of the selected mission
 - `Text Tool` for viewing and editing TXT / ENG text resources in a chosen encoding
 - `BIK Player` for Bink videos: folder thumbnails, timeline seeking, checkpoint-based seeking and audio
 - AVI / MP4 export from BIK files
@@ -44,9 +45,9 @@ The Senet House from `Pharaoh_General.sg3`. The preview plays the building's ani
 
 ### PAK Tool
 
-The missions stored in `mission1.pak`, with one entry selected.
+The missions stored in `mission1.pak`. The panel on the right shows the map and the objectives of the selected mission. A mission file holds no picture of its map, so the minimap is drawn from the terrain and the buildings of the mission, in the colours of the game's own minimap.
 
-![PAK Tool listing the 53 missions of mission1.pak](docs/screenshots/pak-tool.png)
+![PAK Tool listing the 53 missions of mission1.pak, with the minimap and the objectives of the selected mission](docs/screenshots/pak-tool.png)
 
 ### Bik Player
 
